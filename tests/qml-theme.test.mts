@@ -48,7 +48,7 @@ test("ArdoiseIcon: warning color reads the theme's yellow and follows a live the
 
     // Import through the plugin module path so ArdoiseIcon's own
     // `../TodoStore.js` relative import still resolves.
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import "plugin/ui" as Ui
@@ -86,6 +86,7 @@ ShellRoot {
       env: {
         ...process.env,
         HOME: tmpDir,
+        QT_QPA_PLATFORMTHEME: process.env.WAYLAND_DISPLAY ? process.env.QT_QPA_PLATFORMTHEME : "",
         QT_QPA_PLATFORM: process.env.WAYLAND_DISPLAY ? undefined : "offscreen"
       }
     });

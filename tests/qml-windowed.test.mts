@@ -49,7 +49,7 @@ test("Quickshell Headless Lifecycle [local-only]: QuickAdd, PanelContent, BarWid
     fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
 
     // Write test harness shell.qml that mounts components and exercises their open/dismiss methods
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import "plugin" as Plugin
@@ -369,6 +369,19 @@ ShellRoot {
                 Qt.exit(143);
                 return;
             }
+
+            // Verify background git sync does not trigger GitModal feedback notifications
+            gm.feedbackMessage = "";
+            barWidget.isBackgroundSync = true;
+            barWidget.gitSyncStatus = "syncing";
+            barWidget.gitSyncStatus = "success";
+            if (gm.feedbackMessage !== "") {
+                console.error("[TEST FAIL] Background git sync triggered GitModal feedbackMessage: " + gm.feedbackMessage);
+                Qt.exit(173);
+                return;
+            }
+            barWidget.isBackgroundSync = false;
+            barWidget.gitSyncStatus = "idle";
 
             // Test Quick Add trigger via 'A' key
             var closeRequestedReceived = false;
@@ -892,7 +905,7 @@ test("Quickshell Drawer Fit [local-only]: an expanded long title stays fully vis
       "utf8"
     );
 
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1122,7 +1135,7 @@ test("Quickshell Task Menu & Archive [local-only]: context menu actions and arch
     fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
     fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
 
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1358,7 +1371,7 @@ test("Quickshell Archive Safety [local-only]: restore/purge never lose data and 
     fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
     fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
 
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1457,7 +1470,7 @@ test("Quickshell ContextActionMenu Hold [local-only]: charge confirms, early rel
     fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
     fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
 
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import qs.Commons
@@ -1586,7 +1599,7 @@ test("Quickshell ArchiveModal Lifecycle [local-only]: opening synchronizes, acqu
     fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
     fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
 
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1722,7 +1735,7 @@ test("Quickshell Restored Task Cycle [local-only]: unarchive synchronizes store,
     fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
     fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
 
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1847,7 +1860,7 @@ test("Quickshell ArchiveModal Hold Delete [local-only]: holding x with auto-repe
     fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
     fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
 
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland

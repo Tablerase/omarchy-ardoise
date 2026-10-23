@@ -65,7 +65,10 @@ function runHarness(
   sandbox: { tmpDir: string; dataDir: string },
   harnessQml: string
 ) {
-  fs.writeFileSync(path.join(sandbox.tmpDir, "shell.qml"), harnessQml, "utf8");
+  const patchedQml = harnessQml.trimStart().startsWith("//@ pragma OmarchyLoadPatch")
+    ? harnessQml
+    : "//@ pragma OmarchyLoadPatch\n" + harnessQml.trimStart();
+  fs.writeFileSync(path.join(sandbox.tmpDir, "shell.qml"), patchedQml, "utf8");
 
   const qsResult = spawnSync(quickshellPath, ["-p", sandbox.tmpDir, "--no-color"], {
     encoding: "utf8",
@@ -77,6 +80,8 @@ function runHarness(
       // Never inherit a real display: the point is to prove the core
       // mounts without a compositor.
       WAYLAND_DISPLAY: "",
+      DISPLAY: "",
+      QT_QPA_PLATFORMTHEME: "",
       QT_QPA_PLATFORM: "offscreen"
     }
   });
