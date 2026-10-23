@@ -242,7 +242,12 @@ Item {
   }
 
   onExpandedSubSectionChanged: {
-    if (root.expandedSubSection === "reminders") {
+    if (root.expandedSubSection === "dueDate") {
+      root.refreshReminderPresets()
+      Qt.callLater(function() {
+        root.ensureDueDateVisible(root.expandedDueDateIndex)
+      })
+    } else if (root.expandedSubSection === "reminders") {
       root.refreshReminderPresets()
       Qt.callLater(function() {
         root.ensureReminderVisible(root.expandedReminderIndex)
@@ -286,6 +291,21 @@ Item {
       return true
     }
     return false
+  }
+
+  function ensureDueDateVisible(idx) {
+    if (root.cursorIndex >= 0 && typeof todoListRepeater !== "undefined" && todoListRepeater && root.cursorIndex < todoListRepeater.count) {
+      var item = todoListRepeater.itemAt(root.cursorIndex)
+      if (item && item.ensureDueDateVisible) {
+        item.ensureDueDateVisible(idx)
+      }
+    }
+  }
+
+  onExpandedDueDateIndexChanged: {
+    if (root.expandedSubSection === "dueDate") {
+      root.ensureDueDateVisible(root.expandedDueDateIndex)
+    }
   }
 
   function ensureReminderVisible(idx) {
@@ -2115,6 +2135,11 @@ Item {
               delegateRoot.modelData = data
               if (itemRow) itemRow.modelData = data
             }
+            function ensureDueDateVisible(idx) {
+              if (itemRow && itemRow.ensureDueDateVisible) {
+                itemRow.ensureDueDateVisible(idx)
+              }
+            }
             function ensureReminderVisible(idx) {
               if (itemRow && itemRow.ensureReminderVisible) {
                 itemRow.ensureReminderVisible(idx)
@@ -3075,6 +3100,7 @@ Item {
 
                   Row {
                     id: dueDateLabelRow
+                    width: Style.space(66)
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.topMargin: (Style.space(22) - implicitHeight) / 2
@@ -3133,6 +3159,7 @@ Item {
 
                   Row {
                     id: reminderLabelRow
+                    width: Style.space(66)
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.topMargin: (Style.space(22) - implicitHeight) / 2
@@ -3202,6 +3229,7 @@ Item {
 
                   Row {
                     id: profLabelRow
+                    width: Style.space(66)
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.topMargin: (Style.space(22) - implicitHeight) / 2

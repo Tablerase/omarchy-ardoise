@@ -1603,6 +1603,7 @@ Item {
 
           Row {
             id: qaDueDateLabelRow
+            width: Style.space(66)
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.topMargin: (Style.space(22) - implicitHeight) / 2
@@ -1657,6 +1658,7 @@ Item {
 
           Row {
             id: qaReminderLabelRow
+            width: Style.space(66)
             anchors.left: parent.left
             anchors.top: parent.top
             anchors.topMargin: (Style.space(22) - implicitHeight) / 2
@@ -1729,6 +1731,7 @@ Item {
 
             Row {
               id: quickAddProfileLabelRow
+              width: Style.space(66)
               anchors.left: parent.left
               anchors.top: parent.top
               anchors.topMargin: (Style.space(22) - implicitHeight) / 2
