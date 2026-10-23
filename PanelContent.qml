@@ -3097,6 +3097,7 @@ Item {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
+                    iconText: "󰃭"
                     fadeColor: root.expandedCardColor
                     presets: root.dueDatePresets
                     formatSelected: TodoStore.formatDueDate
@@ -3154,6 +3155,7 @@ Item {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
+                    iconText: "󰥔"
                     fadeColor: root.expandedCardColor
                     presets: root.reminderPresets
                     reminders: (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0)

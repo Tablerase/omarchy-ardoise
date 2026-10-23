@@ -21,6 +21,7 @@ Item {
   readonly property color secondaryText: TodoStore.getReadableSecondary(Color.popups.background, Color.muted, root.barForeground)
 
   property bool showCustomPill: true
+  property string iconText: "󰥔"
   property var formatSelected: null
   readonly property int activeRemindersCount: (root.reminders && Array.isArray(root.reminders)) ? root.reminders.length : 0
   readonly property int effectiveActiveCount: root.activeRemindersCount > 0
@@ -159,11 +160,11 @@ Item {
           id: customText
           anchors.centerIn: parent
           text: {
-            if (!root.selectedValue) return "󰃭 Custom..."
+            if (!root.selectedValue) return root.iconText + " Custom..."
             if (typeof root.formatSelected === "function") {
-              return "󰃭 " + root.formatSelected(root.selectedValue)
+              return root.iconText + " " + root.formatSelected(root.selectedValue)
             }
-            return "󰃭 " + ((typeof TodoStore !== "undefined" && typeof TodoStore.formatReminder === "function") ? TodoStore.formatReminder(root.selectedValue) : "Custom")
+            return root.iconText + " " + ((typeof TodoStore !== "undefined" && typeof TodoStore.formatReminder === "function") ? TodoStore.formatReminder(root.selectedValue) : "Custom")
           }
           color: "white"
           font.family: root.bar ? root.bar.fontFamily : Style.font.family
@@ -320,7 +321,7 @@ Item {
         Text {
           id: customTextTrailing
           anchors.centerIn: parent
-          text: "󰃭 Custom..."
+          text: root.iconText + " Custom..."
           color: customBtnTrailing.isCustomNavFocused ? root.accentColor : root.barForeground
           font.family: root.bar ? root.bar.fontFamily : Style.font.family
           font.pixelSize: Style.font.caption

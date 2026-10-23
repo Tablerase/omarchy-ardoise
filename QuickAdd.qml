@@ -1493,7 +1493,7 @@ Item {
             id: dueDateBtn
             readonly property bool isActive: Boolean(root.selectedDueDate)
             iconText: "󰃭"
-            text: root.selectedDueDate ? TodoStore.formatDueDate(root.selectedDueDate) : "Set Due Date"
+            text: root.selectedDueDate ? ("Due: " + TodoStore.formatDueDate(root.selectedDueDate)) : "Set Due Date"
             bordered: true
             fontSize: Style.font.caption
             fontFamily: Style.font.family
@@ -1521,11 +1521,11 @@ Item {
             text: {
               if (root.selectedReminders && root.selectedReminders.length > 0) {
                 if (root.selectedReminders.length === 1) {
-                  return TodoStore.formatReminder(root.selectedReminders[0])
+                  return "Remind: " + TodoStore.formatReminder(root.selectedReminders[0])
                 }
-                return TodoStore.formatReminder(root.selectedReminders[0]) + " (+" + (root.selectedReminders.length - 1) + ")"
+                return "Remind: " + TodoStore.formatReminder(root.selectedReminders[0]) + " (+" + (root.selectedReminders.length - 1) + ")"
               }
-              return root.selectedReminder ? TodoStore.formatReminder(root.selectedReminder) : "Set Reminder"
+              return root.selectedReminder ? ("Remind: " + TodoStore.formatReminder(root.selectedReminder)) : "Set Reminder"
             }
             bordered: true
             fontSize: Style.font.caption
@@ -1595,13 +1595,37 @@ Item {
         }
 
         // Expandable Due Date Presets
-        Column {
+        Item {
+          id: quickAddDueDateRow
           width: parent.width
+          implicitHeight: Style.space(26)
           visible: root.showDueDateOptions
-          spacing: Style.space(6)
+
+          Row {
+            id: qaDueDateLabelRow
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.topMargin: (Style.space(22) - implicitHeight) / 2
+            spacing: Style.space(4)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: "󰃭 Due:"
+              color: (root.focusSection === "dueDate") ? Color.accent : Color.muted
+              font.family: Style.font.family
+              font.pixelSize: Style.space(9.5)
+              font.bold: root.focusSection === "dueDate"
+            }
+          }
 
           Ui.ReminderPills {
-            width: parent.width
+            anchors.left: qaDueDateLabelRow.right
+            anchors.leftMargin: Style.space(4)
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            iconText: "󰃭"
+            fadeColor: Color.menu.background
             presets: root.dueDatePresets
             formatSelected: TodoStore.formatDueDate
             selectedValue: root.selectedDueDate
@@ -1625,13 +1649,37 @@ Item {
         }
 
         // Expandable Reminder Presets
-        Column {
+        Item {
+          id: quickAddReminderRow
           width: parent.width
+          implicitHeight: Style.space(26)
           visible: root.showReminderOptions
-          spacing: Style.space(6)
+
+          Row {
+            id: qaReminderLabelRow
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.topMargin: (Style.space(22) - implicitHeight) / 2
+            spacing: Style.space(4)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: (root.selectedReminders && root.selectedReminders.length > 1) ? "󰥔 Reminders:" : "󰥔 Remind:"
+              color: (root.focusSection === "reminders") ? Color.accent : Color.muted
+              font.family: Style.font.family
+              font.pixelSize: Style.space(9.5)
+              font.bold: root.focusSection === "reminders"
+            }
+          }
 
           Ui.ReminderPills {
-            width: parent.width
+            anchors.left: qaReminderLabelRow.right
+            anchors.leftMargin: Style.space(4)
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            iconText: "󰥔"
+            fadeColor: Color.menu.background
             presets: root.reminderPresets
             reminders: (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.map(function(t, i) { return { id: String(i), time: t }; }) : []
             selectedValue: root.selectedReminder
