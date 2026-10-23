@@ -8,6 +8,7 @@ Item {
   id: root
 
   property var presets: []
+  property var reminders: []
   property string selectedValue: ""
   property bool hasReminder: false
   property int focusedIndex: -1
@@ -21,16 +22,41 @@ Item {
 
   property bool showCustomPill: true
   property var formatSelected: null
+  readonly property int activeRemindersCount: (root.reminders && Array.isArray(root.reminders)) ? root.reminders.length : 0
+  readonly property int effectiveActiveCount: root.activeRemindersCount > 0
+    ? root.activeRemindersCount
+    : (root.isCustomSelected ? 1 : 0)
   readonly property bool isCustomSelected: root.hasReminder && !root.presets.some(function(p) { return p && p.value === root.selectedValue })
 
   signal reminderSelected(string value, int index, int presetIndex)
   signal customSelected(int index)
   signal clearSelected(int index)
+  signal removeReminderRequested(var reminderIdOrIndex, int visualIndex)
+  signal reminderClicked(var item, int visualIndex)
 
   implicitHeight: Style.space(26)
   implicitWidth: reminderRow.implicitWidth
 
   function getItemAtVisualIndex(idx) {
+    if (root.activeRemindersCount > 0) {
+      if (idx >= 0 && idx < root.activeRemindersCount && activeRemindersRepeater) {
+        return activeRemindersRepeater.itemAt(idx)
+      }
+      var pIdxMulti = idx - root.activeRemindersCount
+      if (presetRepeater && pIdxMulti >= 0 && pIdxMulti < presetRepeater.count) {
+        return presetRepeater.itemAt(pIdxMulti)
+      }
+      var customIdxMulti = root.showCustomPill ? (root.activeRemindersCount + root.presets.length) : -1
+      if (idx === customIdxMulti && customBtnTrailing && customBtnTrailing.visible) {
+        return customBtnTrailing
+      }
+      var clearIdxMulti = root.activeRemindersCount + root.presets.length + (root.showCustomPill ? 1 : 0)
+      if (idx === clearIdxMulti && clearBtn && clearBtn.visible) {
+        return clearBtn
+      }
+      return null
+    }
+
     if (root.isCustomSelected) {
       if (idx === 0) return (customBtn && customBtn.visible) ? customBtn : null
       var pIdx = idx - 1
@@ -115,10 +141,10 @@ Item {
       spacing: Style.space(4)
       anchors.verticalCenter: parent.verticalCenter
 
-      // Custom reminder pill (displayed FIRST when selected so info is immediately visible)
+      // Custom reminder pill (displayed FIRST when selected in single mode so info is immediately visible)
       Rectangle {
         id: customBtn
-        visible: root.showCustomPill && root.isCustomSelected
+        visible: root.showCustomPill && root.isCustomSelected && (root.activeRemindersCount === 0)
         readonly property bool isCustomNavFocused: root.isNavFocused && (root.focusedIndex === 0)
         implicitWidth: customText.implicitWidth + Style.space(12)
         implicitHeight: Style.space(20)
@@ -153,6 +179,84 @@ Item {
         }
       }
 
+      // Active reminders list (when root.reminders is provided)
+      Repeater {
+        id: activeRemindersRepeater
+        model: root.reminders || []
+
+        Rectangle {
+          id: activeRemPill
+          required property var modelData
+          required property int index
+          readonly property int visualIndex: index
+          readonly property bool isBtnNavFocused: root.isNavFocused && (root.focusedIndex === visualIndex)
+          implicitWidth: remRowInner.implicitWidth + Style.space(12)
+          implicitHeight: Style.space(20)
+          radius: implicitHeight / 2
+          color: isBtnNavFocused ? root.accentColor : Util.alpha(root.accentColor, 0.22)
+          border.color: root.accentColor
+          border.width: isBtnNavFocused ? 1.5 : 1
+          scale: isBtnNavFocused ? 1.05 : 1.0
+          Behavior on scale { NumberAnimation { duration: 80 } }
+
+          Row {
+            id: remRowInner
+            anchors.centerIn: parent
+            spacing: Style.space(4)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: "󰥔 " + ((typeof TodoStore !== "undefined" && typeof TodoStore.formatReminder === "function")
+                ? TodoStore.formatReminder(activeRemPill.modelData.time || activeRemPill.modelData)
+                : "Reminder")
+              color: activeRemPill.isBtnNavFocused ? "white" : (root.barForeground || Color.foreground)
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption
+              font.bold: true
+            }
+
+            Rectangle {
+              id: remRemoveBtn
+              anchors.verticalCenter: parent.verticalCenter
+              width: Style.space(14)
+              height: Style.space(14)
+              radius: height / 2
+              color: remRemoveHover.hovered ? Util.alpha(root.urgentColor, 0.3) : "transparent"
+
+              Text {
+                anchors.centerIn: parent
+                text: "󰅖"
+                color: remRemoveHover.hovered ? root.urgentColor : (activeRemPill.isBtnNavFocused ? "white" : root.secondaryText)
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.space(8.5)
+              }
+
+              HoverHandler {
+                id: remRemoveHover
+              }
+
+              MouseArea {
+                anchors.fill: parent
+                hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: {
+                  var rId = (activeRemPill.modelData && activeRemPill.modelData.id) ? activeRemPill.modelData.id : activeRemPill.index
+                  root.removeReminderRequested(rId, activeRemPill.index)
+                }
+              }
+            }
+          }
+
+          MouseArea {
+            anchors.fill: parent
+            anchors.rightMargin: Style.space(18)
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.reminderClicked(activeRemPill.modelData, activeRemPill.index)
+          }
+        }
+      }
+
       Repeater {
         id: presetRepeater
         model: root.presets
@@ -161,8 +265,8 @@ Item {
           id: presetBtn
           required property var modelData
           required property int index
-          readonly property int visualIndex: root.isCustomSelected ? (index + 1) : index
-          readonly property bool isSelected: root.hasReminder && (root.selectedValue === modelData.value)
+          readonly property int visualIndex: root.effectiveActiveCount + index
+          readonly property bool isSelected: (root.activeRemindersCount === 0) && root.hasReminder && (root.selectedValue === modelData.value)
           readonly property bool isBtnNavFocused: root.isNavFocused && (root.focusedIndex === visualIndex)
 
           implicitWidth: presetText.implicitWidth + Style.space(12)
@@ -201,8 +305,8 @@ Item {
       // Custom reminder pill (displayed AFTER presets when not selected)
       Rectangle {
         id: customBtnTrailing
-        visible: root.showCustomPill && !root.isCustomSelected
-        readonly property int visualIndex: root.presets ? root.presets.length : 0
+        visible: root.showCustomPill && (root.activeRemindersCount > 0 ? true : !root.isCustomSelected)
+        readonly property int visualIndex: root.effectiveActiveCount + (root.presets ? root.presets.length : 0)
         readonly property bool isCustomNavFocused: root.isNavFocused && (root.focusedIndex === visualIndex)
         implicitWidth: customTextTrailing.implicitWidth + Style.space(12)
         implicitHeight: Style.space(20)
@@ -234,8 +338,8 @@ Item {
       // Clear reminder pill
       Rectangle {
         id: clearBtn
-        visible: root.hasReminder
-        readonly property int clearIndex: root.isCustomSelected ? (root.presets.length + 1) : (root.showCustomPill ? (root.presets.length + 1) : root.presets.length)
+        visible: root.effectiveActiveCount > 0 || root.hasReminder
+        readonly property int clearIndex: root.effectiveActiveCount + (root.presets ? root.presets.length : 0) + (root.showCustomPill ? 1 : 0)
         readonly property bool isClearNavFocused: root.isNavFocused && (root.focusedIndex === clearIndex)
         implicitWidth: clearText.implicitWidth + Style.space(10)
         implicitHeight: Style.space(20)
@@ -249,7 +353,7 @@ Item {
         Text {
           id: clearText
           anchors.centerIn: parent
-          text: "󰅖 Clear"
+          text: (root.activeRemindersCount > 1) ? "󰅖 Clear All" : "󰅖 Clear"
           color: clearBtn.isClearNavFocused ? root.urgentColor : root.secondaryText
           font.family: root.bar ? root.bar.fontFamily : Style.font.family
           font.pixelSize: Style.font.caption

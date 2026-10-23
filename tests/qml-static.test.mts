@@ -478,6 +478,19 @@ test("UI Ergonomics & Shortcuts Integrity: Action buttons focus, help Backspace 
       reminderPillsContent.includes("rightPadding: Style.space(6)"),
     "ReminderPills must include left and right padding to avoid edge chip scale cropping"
   );
+  assert.ok(
+    reminderPillsContent.includes("property var reminders:") &&
+      reminderPillsContent.includes("activeRemindersRepeater") &&
+      reminderPillsContent.includes("removeReminderRequested") &&
+      reminderPillsContent.includes("remRemoveBtn"),
+    "ReminderPills must support active reminders list, removal button, and removeReminderRequested signal"
+  );
+  assert.ok(
+    quickAddContent.includes("property var selectedReminders:") &&
+      quickAddContent.includes("property var draftReminders:") &&
+      panelContent.includes("onRemoveReminderRequested:"),
+    "QuickAdd and PanelContent must integrate multiple reminders state and removal signal"
+  );
   const profileSelectorContent = fs.readFileSync(path.join(repoDir, "ui", "ProfileSelector.qml"), "utf8");
   assert.ok(
     profileSelectorContent.includes("leftPadding: Style.space(6)") &&

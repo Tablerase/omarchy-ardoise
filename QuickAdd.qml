@@ -53,9 +53,11 @@ Item {
   property string draftProfile: ""
   property string draftDueDate: ""
   property string draftReminder: ""
+  property var draftReminders: []
+  property var selectedReminders: []
   property var detectedContext: null
   property bool attachLocation: true
-  readonly property bool hasDraft: draftTitle.trim().length > 0 || draftDescription.trim().length > 0 || draftDueDate.trim().length > 0 || draftReminder.trim().length > 0
+  readonly property bool hasDraft: draftTitle.trim().length > 0 || draftDescription.trim().length > 0 || draftDueDate.trim().length > 0 || draftReminder.trim().length > 0 || (draftReminders && draftReminders.length > 0)
 
   property bool showTitleError: false
   readonly property var parsedInput: TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
@@ -302,7 +304,8 @@ Item {
   }
 
   function cycleReminderPreset(step) {
-    var count = root.reminderPresets.length + 1 + (root.selectedReminder ? 1 : 0)
+    var actCount = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.length : (root.selectedReminder ? 1 : 0)
+    var count = actCount + (root.reminderPresets ? root.reminderPresets.length : 0) + 1 + (actCount > 0 ? 1 : 0)
     if (count <= 0) return
     reminderPresetIndex = (reminderPresetIndex + step + count) % count
   }
@@ -314,6 +317,7 @@ Item {
     draftProfile = ""
     draftDueDate = ""
     draftReminder = ""
+    draftReminders = []
     detectedContext = null
     attachLocation = false
     taskInput.text = ""
@@ -326,6 +330,7 @@ Item {
     selectedDueDate = ""
     showReminderOptions = false
     selectedReminder = ""
+    selectedReminders = []
     refreshReminderPresets()
     baseProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext)
     selectedProfile = baseProfile
@@ -408,10 +413,16 @@ Item {
         root.selectedDueDate = ""
         root.showDueDateOptions = false
       }
-      if (targetTask.reminder) {
+      if (targetTask.reminders && targetTask.reminders.length > 0) {
+        root.selectedReminders = targetTask.reminders.map(function(r) { return (r && r.time) ? r.time : String(r); })
+        root.selectedReminder = root.selectedReminders[0] || ""
+        root.showReminderOptions = true
+      } else if (targetTask.reminder) {
+        root.selectedReminders = [targetTask.reminder]
         root.selectedReminder = targetTask.reminder
         root.showReminderOptions = true
       } else {
+        root.selectedReminders = []
         root.selectedReminder = ""
         root.showReminderOptions = false
       }
@@ -462,10 +473,16 @@ Item {
         root.selectedDueDate = ""
         root.showDueDateOptions = false
       }
-      if (root.draftReminder) {
+      if (root.draftReminders && root.draftReminders.length > 0) {
+        root.selectedReminders = root.draftReminders.slice()
+        root.selectedReminder = root.selectedReminders[0] || ""
+        root.showReminderOptions = true
+      } else if (root.draftReminder) {
+        root.selectedReminders = [root.draftReminder]
         root.selectedReminder = root.draftReminder
         root.showReminderOptions = true
       } else {
+        root.selectedReminders = []
         root.selectedReminder = ""
         root.showReminderOptions = false
       }
@@ -566,6 +583,13 @@ Item {
     }
   }
 
+  onSelectedRemindersChanged: {
+    if (root.opened && !root.isEditMode) {
+      root.draftReminders = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+      root.draftReminder = root.draftReminders.length > 0 ? root.draftReminders[0] : ""
+    }
+  }
+
   onOpenedChanged: {
     if (root.opened) {
       root.showTitleError = false
@@ -592,7 +616,9 @@ Item {
 
     var rawText = taskInput.text.trim()
     var desc = (showNote && descNotesArea) ? descNotesArea.text.trim() : ""
-    var rem = selectedReminder || null
+    var rem = (root.selectedReminders && root.selectedReminders.length > 0)
+      ? root.selectedReminders
+      : (selectedReminder || null)
     var loc = (root.attachLocation && root.detectedContext) ? root.detectedContext : null
 
     if (root.isEditMode && root.editingTaskId) {
@@ -619,7 +645,8 @@ Item {
         profile: finalProfile,
         tags: mergedTags,
         dueDate: root.selectedDueDate || null,
-        reminder: rem,
+        reminders: (root.selectedReminders && root.selectedReminders.length > 0) ? root.selectedReminders : (rem ? [rem] : []),
+        reminder: (root.selectedReminders && root.selectedReminders.length > 0) ? root.selectedReminders[0] : (selectedReminder || null),
         location: loc,
         repo: finalRepo
       })
@@ -794,6 +821,21 @@ Item {
           return
         }
 
+        if (event.key === Qt.Key_Delete || event.text === "x") {
+          if (root.focusSection === "reminders") {
+            var activeRemCount = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.length : 0
+            if (activeRemCount > 0 && root.reminderPresetIndex < activeRemCount) {
+              event.accepted = true
+              var nextRemList = root.selectedReminders.slice()
+              nextRemList.splice(root.reminderPresetIndex, 1)
+              root.selectedReminders = nextRemList
+              root.selectedReminder = nextRemList[0] || ""
+              root.reminderPresetIndex = Math.max(0, nextRemList.length - 1)
+              return
+            }
+          }
+        }
+
         if (event.key === Qt.Key_Left || event.text === "h") {
           event.accepted = true
           if (root.focusSection === "profiles") {
@@ -950,37 +992,27 @@ Item {
               }
             }
           } else if (root.focusSection === "reminders") {
-            var isCustomSelQA = Boolean(root.selectedReminder && (!root.reminderPresets || !root.reminderPresets.some(function(p) { return p && p.value === root.selectedReminder; })))
+            var actCountQA = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.length : (root.selectedReminder ? 1 : 0)
             var presetsLenQA = root.reminderPresets ? root.reminderPresets.length : 0
-            if (isCustomSelQA) {
-              if (root.reminderPresetIndex === 0) {
-                if (reminderPicker) reminderPicker.open(root.selectedReminder)
-              } else if (root.reminderPresetIndex >= 1 && root.reminderPresetIndex <= presetsLenQA) {
-                var pIdxQA = root.reminderPresetIndex - 1
-                root.selectedReminder = (typeof TodoStore.computePresetReminder === "function")
-                  ? TodoStore.computePresetReminder(pIdxQA)
-                  : root.reminderPresets[pIdxQA].value
-                root.showReminderOptions = false
-                root.focusSection = "options"
-              } else {
-                root.selectedReminder = ""
-                root.showReminderOptions = false
-                root.focusSection = "options"
-              }
+            if (actCountQA > 0 && root.reminderPresetIndex < actCountQA) {
+              var selIso = (root.selectedReminders && root.selectedReminders[root.reminderPresetIndex]) ? root.selectedReminders[root.reminderPresetIndex] : root.selectedReminder
+              if (reminderPicker) reminderPicker.open(selIso)
+            } else if (root.reminderPresetIndex >= actCountQA && root.reminderPresetIndex < actCountQA + presetsLenQA) {
+              var pIdxQA = root.reminderPresetIndex - actCountQA
+              var freshValQA = (typeof TodoStore.computePresetReminder === "function")
+                ? TodoStore.computePresetReminder(pIdxQA)
+                : root.reminderPresets[pIdxQA].value
+              var nextListQA = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+              nextListQA.push(freshValQA)
+              root.selectedReminders = nextListQA
+              root.selectedReminder = nextListQA[0] || ""
+            } else if (root.reminderPresetIndex === actCountQA + presetsLenQA) {
+              if (reminderPicker) reminderPicker.open("")
             } else {
-              if (root.reminderPresetIndex < presetsLenQA) {
-                root.selectedReminder = (typeof TodoStore.computePresetReminder === "function")
-                  ? TodoStore.computePresetReminder(root.reminderPresetIndex)
-                  : root.reminderPresets[root.reminderPresetIndex].value
-                root.showReminderOptions = false
-                root.focusSection = "options"
-              } else if (root.reminderPresetIndex === presetsLenQA) {
-                if (reminderPicker) reminderPicker.open(root.selectedReminder)
-              } else {
-                root.selectedReminder = ""
-                root.showReminderOptions = false
-                root.focusSection = "options"
-              }
+              root.selectedReminders = []
+              root.selectedReminder = ""
+              root.showReminderOptions = false
+              root.focusSection = "options"
             }
           } else if (root.focusSection === "profiles") {
             if (root.profileChipIndex === -1) {
@@ -1484,9 +1516,17 @@ Item {
 
           Button {
             id: reminderBtn
-            readonly property bool isActive: Boolean(root.selectedReminder)
+            readonly property bool isActive: Boolean((root.selectedReminders && root.selectedReminders.length > 0) || root.selectedReminder)
             iconText: "󰥔"
-            text: root.selectedReminder ? TodoStore.formatReminder(root.selectedReminder) : "Set Reminder"
+            text: {
+              if (root.selectedReminders && root.selectedReminders.length > 0) {
+                if (root.selectedReminders.length === 1) {
+                  return TodoStore.formatReminder(root.selectedReminders[0])
+                }
+                return TodoStore.formatReminder(root.selectedReminders[0]) + " (+" + (root.selectedReminders.length - 1) + ")"
+              }
+              return root.selectedReminder ? TodoStore.formatReminder(root.selectedReminder) : "Set Reminder"
+            }
             bordered: true
             fontSize: Style.font.caption
             fontFamily: Style.font.family
@@ -1593,21 +1633,34 @@ Item {
           Ui.ReminderPills {
             width: parent.width
             presets: root.reminderPresets
+            reminders: (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.map(function(t, i) { return { id: String(i), time: t }; }) : []
             selectedValue: root.selectedReminder
-            hasReminder: Boolean(root.selectedReminder)
+            hasReminder: Boolean((root.selectedReminders && root.selectedReminders.length > 0) || root.selectedReminder)
             focusedIndex: root.reminderPresetIndex
             isNavFocused: root.focusSection === "reminders"
-            onReminderSelected: function(val, idx) {
-              root.selectedReminder = (typeof TodoStore.computePresetReminder === "function")
-                ? TodoStore.computePresetReminder(idx)
+            onReminderSelected: function(val, idx, pIdx) {
+              var freshVal = (typeof TodoStore !== "undefined" && typeof TodoStore.computePresetReminder === "function" && typeof pIdx === "number")
+                ? TodoStore.computePresetReminder(pIdx)
                 : val
-              root.showReminderOptions = false
-              root.focusSection = "options"
+              var nextList = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+              nextList.push(freshVal)
+              root.selectedReminders = nextList
+              root.selectedReminder = nextList[0] || ""
             }
             onCustomSelected: function(idx) {
-              if (reminderPicker) reminderPicker.open(root.selectedReminder)
+              if (reminderPicker) reminderPicker.open("")
+            }
+            onRemoveReminderRequested: function(remId, idx) {
+              var nextList = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+              var rIdx = Number(remId)
+              if (!isNaN(rIdx) && rIdx >= 0 && rIdx < nextList.length) {
+                nextList.splice(rIdx, 1)
+                root.selectedReminders = nextList
+                root.selectedReminder = nextList[0] || ""
+              }
             }
             onClearSelected: function(idx) {
+              root.selectedReminders = []
               root.selectedReminder = ""
               root.showReminderOptions = false
               root.focusSection = "options"
@@ -2056,12 +2109,16 @@ Item {
       id: reminderPicker
       anchors.fill: parent
       onReminderConfirmed: function(iso) {
-        root.selectedReminder = iso
-        root.showReminderOptions = false
-        root.focusSection = "options"
+        var nextList = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+        nextList.push(iso)
+        root.selectedReminders = nextList
+        root.selectedReminder = nextList[0] || ""
+        root.showReminderOptions = true
+        root.focusSection = "reminders"
         card.forceActiveFocus()
       }
       onReminderCleared: function() {
+        root.selectedReminders = []
         root.selectedReminder = ""
         root.showReminderOptions = false
         root.focusSection = "options"

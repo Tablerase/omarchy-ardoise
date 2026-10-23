@@ -605,6 +605,66 @@ test("handleActivate: when active custom reminder is set, index 5 clears reminde
   assert.deepEqual(updatedFields, { reminder: null }, "activating index 5 must clear reminder");
 });
 
+test("multiple reminders: handleMove, handleActivate, and handleDelete in drawer", () => {
+  let store = TodoStore.createInitialStore();
+  store = TodoStore.addTodo(store, "Multi Rem Task", "Notes", "personal");
+  const taskId = store.todos[0].id;
+  store = TodoStore.addReminder(store, taskId, "2026-10-24T09:00:00.000Z");
+  store = TodoStore.addReminder(store, taskId, "2026-10-25T14:00:00.000Z");
+
+  const task = store.todos[0];
+  assert.equal(task.reminders.length, 2);
+
+  let openedPicker = false;
+  let savedMsg: string | null = null;
+  const mockRoot: any = {
+    store: store,
+    filteredTodos: [task],
+    cursorIndex: 0,
+    cursorActive: true,
+    focusSection: "tasks",
+    expandedTaskId: taskId,
+    expandedSubSection: "reminders",
+    expandedReminderIndex: 0,
+    reminderPresets: TodoStore.getReminderPresets(),
+    openCustomReminderPicker: () => {
+      openedPicker = true;
+    },
+    saveStore: (s: any, msg: string) => {
+      savedMsg = msg;
+      mockRoot.store = s;
+    },
+    updateTodo: () => {}
+  };
+
+  // 1. Activating index 0 (first active reminder) opens picker
+  handleActivate(mockRoot, TodoStore);
+  assert.equal(openedPicker, true);
+
+  // 2. Activating preset at index 2 (+30m, 2 active reminders + preset 0) adds a third reminder
+  mockRoot.expandedReminderIndex = 2; // preset 0
+  handleActivate(mockRoot, TodoStore);
+  const updatedTask = mockRoot.store.todos[0];
+  assert.equal(updatedTask.reminders.length, 3);
+  assert.equal(savedMsg, "Add reminder");
+
+  // 3. Deleting active reminder at index 0 via handleDelete removes first reminder
+  mockRoot.filteredTodos = [mockRoot.store.todos[0]];
+  mockRoot.expandedReminderIndex = 0;
+  handleDelete(mockRoot, TodoStore);
+  const afterDeleteTask = mockRoot.store.todos[0];
+  assert.equal(afterDeleteTask.reminders.length, 2);
+  assert.equal(savedMsg, "Remove reminder");
+
+  // 4. Activating Clear All at index (2 active + 4 presets + 1 custom = 7)
+  mockRoot.filteredTodos = [mockRoot.store.todos[0]];
+  mockRoot.expandedReminderIndex = 7;
+  handleActivate(mockRoot, TodoStore);
+  const afterClearTask = mockRoot.store.todos[0];
+  assert.equal(afterClearTask.reminders.length, 0);
+  assert.equal(savedMsg, "Clear reminders");
+});
+
 test("handleEscape: closes showReminderPickerModal when open", () => {
   let closed = false;
   const mockRoot: any = {
