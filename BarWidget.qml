@@ -47,6 +47,7 @@ BarWidget {
   property string remoteUrl: ""
   property string gitSyncStatus: "idle" // "idle" | "syncing" | "success" | "error"
   property string gitSyncMessage: ""
+  property bool isBackgroundSync: false
   property string lastSyncOutput: ""
   property string gitSnapshotWarning: ""
   property string lastCommitError: ""
@@ -906,7 +907,8 @@ BarWidget {
     inspectSnapshotProc.running = true
   }
 
-  function syncWithRemote() {
+  function syncWithRemote(silent) {
+    root.isBackgroundSync = Boolean(silent)
     root.gitSyncStatus = "syncing"
     root.gitSyncMessage = "Syncing..."
     syncProcess.running = true
@@ -953,6 +955,7 @@ BarWidget {
     if (setupGitRemoteProc.running) return "already_running"
     var name = (repoName && String(repoName).trim()) ? String(repoName).trim() : "ardoise-tasks"
     if (!/^[a-zA-Z0-9_\-\.]+$/.test(name)) return "invalid_repo_name"
+    root.isBackgroundSync = false
     root.gitSyncStatus = "syncing"
     root.gitSyncMessage = "Setting up GitHub repository..."
     setupGitRemoteProc.targetRepoName = name
@@ -1203,7 +1206,7 @@ BarWidget {
     function gitHistory(): string { return root.lastGitLog || "[]" }
     function gitRollback(hashStr: string): string { root.rollbackToCommit(hashStr); return "ok" }
     function gitRecover(hashStr: string): string { root.recoverFromCommit(hashStr); return "ok" }
-    function gitSync(): string { root.syncWithRemote(); return "ok" }
+    function gitSync(): string { root.syncWithRemote(true); return "ok" }
     function gitSetRemote(urlStr: string): string { return root.setRemoteUrl(urlStr) }
     function gitGetRemote(): string { return root.remoteUrl }
     function gitSearch(queryStr: string): string {

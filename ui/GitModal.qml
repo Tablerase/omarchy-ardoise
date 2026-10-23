@@ -44,25 +44,29 @@ Rectangle {
     root.feedbackIsError = Boolean(isError)
     root.feedbackIcon = customIcon ? customIcon : (isError ? "󰅖" : "󰄲")
     feedbackTimer.restart()
-    Quickshell.execDetached([
-      "notify-send",
-      "-a", "Ardoise",
-      "-i", isError ? "dialog-information" : "edit-undo",
-      "Ardoise Git",
-      message
-    ])
+    if (root.isOpen) {
+      Quickshell.execDetached([
+        "notify-send",
+        "-a", "Ardoise",
+        "-i", isError ? "dialog-information" : "edit-undo",
+        "Ardoise Git",
+        message
+      ])
+    }
   }
 
   Connections {
     target: root.barWidget
     function onGitRecoverCompleted(count, message, success) {
+      if (!root.isOpen) return
       root.showFeedback(message, !success && count === 0, success ? "󰄲" : "󰅖")
     }
     function onGitRollbackCompleted(hash, message, success) {
+      if (!root.isOpen) return
       root.showFeedback(message, !success, success ? "󰄲" : "󰅖")
     }
     function onGitSyncStatusChanged() {
-      if (!root.barWidget) return
+      if (!root.barWidget || root.barWidget.isBackgroundSync || !root.isOpen) return
       var status = root.barWidget.gitSyncStatus
       if (status === "success") {
         root.showFeedback(root.barWidget.gitSyncMessage || "Sync complete", false, "󰄲")

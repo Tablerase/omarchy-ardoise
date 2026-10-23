@@ -2057,8 +2057,14 @@ test("GitModal Action Wiring, Context Menu & Visual Feedback Invariants", () => 
   assert.ok(
     gitModal.includes("function onGitRecoverCompleted(count, message, success)") &&
       gitModal.includes("function onGitRollbackCompleted(hash, message, success)") &&
-      gitModal.includes("function onGitSyncStatusChanged()"),
-    "GitModal Connections must handle gitRecoverCompleted, gitRollbackCompleted, and gitSyncStatusChanged"
+      gitModal.includes("function onGitSyncStatusChanged()") &&
+      gitModal.includes("if (!root.barWidget || root.barWidget.isBackgroundSync || !root.isOpen) return") &&
+      gitModal.includes("if (root.isOpen) {") &&
+      barWidget.includes("property bool isBackgroundSync: false") &&
+      barWidget.includes("function syncWithRemote(silent)") &&
+      barWidget.includes("root.isBackgroundSync = Boolean(silent)") &&
+      barWidget.includes("function gitSync(): string { root.syncWithRemote(true); return \"ok\" }"),
+    "GitModal Connections must handle gitRecoverCompleted, gitRollbackCompleted, and gitSyncStatusChanged while suppressing notifications during background syncs or when closed"
   );
 
   // 5. GitContextMenu Signal Handlers in GitModal
