@@ -332,10 +332,11 @@ Attached dropdown panel (`WlrLayer.Top`) launched from bar widget click, desktop
      - When a task is expanded, focus is hierarchical:
        1. `"header"` (default): Item row header is focused. <kbd>Enter</kbd> collapses the drawer; <kbd>Space</kbd> toggles `done`.
        2. `"notes"`: Notes editor area is focused. Pressing <kbd>i</kbd>, <kbd>Enter</kbd>, or typing any printable character enters insert mode and appends into the notes field; <kbd>Escape</kbd> or <kbd>Enter</kbd> commits text, cleanly releases `activeFocus`, unblocks the panel's keyboard dispatcher (`PanelKeyCatcher.blocked = false`), stops hover fold timers, sets `expandedViaKeyboard = true`, and returns to normal motion mode on the `"notes"` sub-section without losing draft text. Clicking directly into the notes field focuses the editor without toggling task status. Subsequent navigation motions (<kbd>j</kbd>/<kbd>k</kbd>/<kbd>Tab</kbd>) immediately resume normal drawer navigation.
-       3. `"reminders"`: Reminder presets row is focused. <kbd>h</kbd> / <kbd>l</kbd> cycles presets (with smooth auto-scroll into view via `ensureVisible`); <kbd>Space</kbd> / <kbd>Enter</kbd> applies the preset.
-       4. `"profiles"`: Profile reassignment row is focused. Lateral motion (<kbd>h</kbd> / <kbd>l</kbd>) navigates between the search chip (index `-1`) and profile presets (`0..N-1`); <kbd>Space</kbd> / <kbd>Enter</kbd> reassigns task profile or opens the profile search box; pressing <kbd>/</kbd> opens the profile search box.
-       5. `"codebase"` (conditional on location): Codebase launch button is focused. <kbd>Enter</kbd> / <kbd>Space</kbd> opens editor. If location context is removed while the drawer is expanded, `syncFilteredTodos` automatically drops `"codebase"` and resets `expandedSubSection` to `"header"`.
-       6. `"tags"`: Tags row is focused. Lateral motion (<kbd>h</kbd> / <kbd>l</kbd>) navigates between the add/search chip (index `-1`) and existing tag chips (`0..N-1`); <kbd>Space</kbd> / <kbd>Enter</kbd> opens tag search (on chip `-1`) or removes the tag (on tag chips); <kbd>x</kbd> / <kbd>Delete</kbd> removes the focused tag; pressing <kbd>/</kbd> opens the tag search box.
+       3. `"dueDate"`: Due date presets row is focused. Lateral motion (<kbd>h</kbd> / <kbd>l</kbd>) cycles presets (`Today`, `Tomorrow`, `In 3 Days`, `Next Week`, `󰃭 Custom...`, and `󰅖 Clear` if set); <kbd>Space</kbd> / <kbd>Enter</kbd> applies the selected preset or opens the custom date picker modal; <kbd>x</kbd> / <kbd>Delete</kbd> clears the due date.
+       4. `"reminders"`: Reminder presets row is focused. Lateral motion (<kbd>h</kbd> / <kbd>l</kbd>) cycles presets (`+30m`, `+1h`, `Tomorrow 9am`, `Tomorrow 6pm`, `󰃭 Custom...`, and `󰅖 Clear` if set); <kbd>Space</kbd> / <kbd>Enter</kbd> applies the preset.
+       5. `"profiles"`: Profile reassignment row is focused. Lateral motion (<kbd>h</kbd> / <kbd>l</kbd>) navigates between the search chip (index `-1`) and profile presets (`0..N-1`); <kbd>Space</kbd> / <kbd>Enter</kbd> reassigns task profile or opens the profile search box; pressing <kbd>/</kbd> opens the profile search box.
+       6. `"codebase"` (conditional on location): Codebase launch button is focused. <kbd>Enter</kbd> / <kbd>Space</kbd> opens editor. If location context is removed while the drawer is expanded, `syncFilteredTodos` automatically drops `"codebase"` and resets `expandedSubSection` to `"header"`.
+       7. `"tags"`: Tags row is focused. Lateral motion (<kbd>h</kbd> / <kbd>l</kbd>) navigates between the add/search chip (index `-1`) and existing tag chips (`0..N-1`); <kbd>Space</kbd> / <kbd>Enter</kbd> opens tag search (on chip `-1`) or removes the tag (on tag chips); <kbd>x</kbd> / <kbd>Delete</kbd> removes the focused tag; pressing <kbd>/</kbd> opens the tag search box.
      - Navigating with <kbd>Tab</kbd> / <kbd>j</kbd> / <kbd>↓</kbd> steps sequentially through sub-sections, then continues to the next task in the list.
      - **Inline Title Editor (`titleEditor`)**:
        - Initiated by pressing <kbd>r</kbd> or <kbd>F2</kbd> while focused on a task (or the `"header"` sub-section of an expanded task), double-clicking the title text (`titleClickArea`), or clicking the dedicated edit button (`rowEditBtn` `󰏫`) in `rowActions`.
@@ -386,9 +387,14 @@ Quickshell taskbar widget placed in the status bar.
   - `omarchy-shell tablerase.ardoise get "<id>"`: Returns single task JSON matching ID from active tasks or archive, or `not_found`.
   - `omarchy-shell tablerase.ardoise count`: Returns **total** pending task count string. Deliberately *not* rung-scoped: it is a data/scripting contract, whereas the bar badge is a display signal. Do not "fix" this to match the badge; `list` already exposes the full breakdown if a script needs urgency detail.
   - `omarchy-shell tablerase.ardoise add "<title> [#profile]"`: Adds task with optional `#profile`.
-  - `omarchy-shell tablerase.ardoise addDetailed "<title>" "<notes>" "<reminder>"`: Adds task with explicit notes/description and optional reminder (e.g. preset `+30m`, `+1h`, `tomorrow 9am` or ISO string; pass `""` if none).
+  - `omarchy-shell tablerase.ardoise addDetailed "<title>" "<notes>" "<reminder>" "[dueDate]"`: Adds task with explicit notes/description, optional reminder (e.g. preset `+30m`, `+1h`, `tomorrow 9am` or ISO string; pass `""` if none), and optional due date (e.g. preset `today`, `tomorrow`, `in 3 days`, `next week` or ISO string).
+  - `omarchy-shell tablerase.ardoise setDueDate "<id>" "<date>"`: Sets or updates task due date (preset or ISO date).
+  - `omarchy-shell tablerase.ardoise clearDueDate "<id>"`: Clears task due date.
+  - `omarchy-shell tablerase.ardoise addReminder "<id>" "<reminderTime>"`: Adds a reminder to task (preset or ISO timestamp).
+  - `omarchy-shell tablerase.ardoise removeReminder "<id>" "<reminderIdOrIndex>"`: Removes a reminder by ID or zero-based index.
+  - `omarchy-shell tablerase.ardoise clearReminders "<id>"`: Clears all reminders for the task.
   - `omarchy-shell tablerase.ardoise toggleTodo "<id>"`: Toggles task completion (`done`).
-  - `omarchy-shell tablerase.ardoise update "<id>" '<fieldsJson>'`: Updates task properties (e.g. reminder, notes, profile).
+  - `omarchy-shell tablerase.ardoise update "<id>" '<fieldsJson>'`: Updates task properties (e.g. dueDate, reminder, reminders, notes, profile).
   - `omarchy-shell tablerase.ardoise remove "<id>"`: Deletes task by ID.
   - `omarchy-shell tablerase.ardoise clear`: Archives and clears completed tasks.
   - `omarchy-shell tablerase.ardoise profiles`: Returns array of available profiles.
@@ -431,7 +437,7 @@ Quickshell taskbar widget placed in the status bar.
 | **Panel** | `Tab` / `Shift+Tab` | Advance / reverse major sections and expanded task sub-sections |
 | **Panel** | `Space` | Toggle task completion (`done`), or apply selected reminder/profile |
 | **Panel** | `Enter` / `Return` | Expand / collapse task details (drawer), or enter editor on notes |
-| **Panel (Drawer)** | `h` / `l` / `←` / `→` | Cycle reminder presets or profile reassignments |
+| **Panel (Drawer)** | `h` / `l` / `←` / `→` | Cycle due date presets, reminder presets, or profile reassignments |
 | **Panel (Drawer)** | `i` / `Enter` | Enter notes text editor (insert mode) |
 | **Panel (Drawer)** | `Escape` | Return from sub-section to task header, or collapse drawer |
 | **Panel** | `r` / `F2` | Edit title of selected task in-place |

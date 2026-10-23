@@ -32,6 +32,15 @@ const {
   isOverdue,
   pendingReminders,
   formatReminder,
+  formatDueDate,
+  formatReminderBadge,
+  getDueDatePresets,
+  addReminder,
+  removeReminder,
+  clearReminders,
+  setDueDate,
+  clearDueDate,
+  markReminderNotified,
   getProfileGlyph,
   setProfileIcon,
   getProfileIcons,
@@ -2916,6 +2925,178 @@ test("getAllTags & searchTags: archives integration and MRU ordering", () => {
   assert.deepStrictEqual(existingMatches, []);
   const option1Matches = existingMatches.includes(query) ? existingMatches : [query];
   assert.deepStrictEqual(option1Matches, ["newtag"]);
+});
+
+test("due dates: setDueDate, clearDueDate, getDueDatePresets, formatDueDate", () => {
+  let store = defaultStore();
+  store = addTodo(store, "Submit taxes", "Important", "work");
+  const taskId = store.todos[0].id;
+
+  const now = new Date(2026, 9, 23, 12, 0);
+  const presets = getDueDatePresets(now);
+  assert.equal(presets.length, 4);
+  assert.equal(presets[0].id, "today");
+  assert.equal(presets[1].id, "tomorrow");
+
+  // Set due date
+  const dueIso = new Date(2026, 9, 25, 18, 0).toISOString();
+  store = setDueDate(store, taskId, dueIso);
+  let task = getTaskById(store, taskId);
+  assert.equal(task?.dueDate, dueIso);
+
+  // Formatting
+  const dueToday = new Date(2026, 9, 23, 18, 0).toISOString();
+  const dueTom = new Date(2026, 9, 24, 18, 0).toISOString();
+  const dueYest = new Date(2026, 9, 22, 18, 0).toISOString();
+  const duePast = new Date(2026, 9, 20, 18, 0).toISOString();
+  assert.equal(formatDueDate(dueToday, now), "Today 18:00");
+  assert.equal(formatDueDate(dueTom, now), "Tomorrow 18:00");
+  assert.equal(formatDueDate(dueYest, now), "Yesterday 18:00");
+  assert.ok(formatDueDate(duePast, now).includes("overdue"));
+
+  // Clear due date
+  store = clearDueDate(store, taskId);
+  task = getTaskById(store, taskId);
+  assert.equal(task?.dueDate, null);
+});
+
+test("multiple reminders: addReminder, removeReminder, clearReminders, markReminderNotified", () => {
+  let store = defaultStore();
+  store = addTodo(store, "Doctor appointment", "Bring records", "personal");
+  const taskId = store.todos[0].id;
+
+  const rem1 = "2026-10-24T09:00:00.000Z";
+  const rem2 = "2026-10-25T08:00:00.000Z";
+
+  // Add 1st reminder
+  store = addReminder(store, taskId, rem1, "1 day before");
+  let task = getTaskById(store, taskId);
+  assert.equal(task?.reminders?.length, 1);
+  assert.equal(task?.reminders?.[0].time, rem1);
+  assert.equal(task?.reminder, rem1);
+  assert.equal(task?.notified, false);
+
+  // Add 2nd reminder
+  store = addReminder(store, taskId, rem2, "1 hour before");
+  task = getTaskById(store, taskId);
+  assert.equal(task?.reminders?.length, 2);
+  assert.equal(task?.reminders?.[1].time, rem2);
+  assert.equal(task?.reminder, rem1); // Points to earliest active
+
+  // Badge formatting
+  const badgeText = formatReminderBadge(task?.reminders, new Date("2026-10-23T00:00:00.000Z"));
+  assert.ok(badgeText.includes("(+1)"));
+
+  // Mark first reminder notified
+  store = markReminderNotified(store, taskId, task!.reminders![0].id);
+  task = getTaskById(store, taskId);
+  assert.equal(task?.reminders?.[0].notified, true);
+  assert.equal(task?.reminders?.[1].notified, false);
+  assert.equal(task?.reminder, rem2); // Updated to next active reminder
+  assert.equal(task?.notified, false); // Still has unnotified reminder
+
+  // Mark second reminder notified
+  store = markReminderNotified(store, taskId, task!.reminders![1].id);
+  task = getTaskById(store, taskId);
+  assert.equal(task?.notified, true); // All notified
+
+  // Remove first reminder
+  store = removeReminder(store, taskId, 0);
+  task = getTaskById(store, taskId);
+  assert.equal(task?.reminders?.length, 1);
+  assert.equal(task?.reminders?.[0].time, rem2);
+
+  // Clear reminders
+  store = clearReminders(store, taskId);
+  task = getTaskById(store, taskId);
+  assert.equal(task?.reminders?.length, 0);
+  assert.equal(task?.reminder, null);
+});
+
+test("due date vs reminder urgency ladder priority", () => {
+  const now = new Date("2026-10-23T12:00:00.000Z").getTime();
+
+  // Task 1: Due tomorrow, but had an earlier reminder 1 hour ago
+  // Because deadline is tomorrow, task is NOT overdue!
+  const tOnTrack = {
+    id: 1,
+    title: "On Track",
+    done: false,
+    dueDate: new Date(now + 24 * 3600 * 1000).toISOString(),
+    reminders: [{ id: "rem1", time: new Date(now - 3600 * 1000).toISOString(), notified: true }],
+    reminder: new Date(now - 3600 * 1000).toISOString()
+  };
+  assert.equal(isOverdue(tOnTrack, now), false);
+
+  // Task 2: Due yesterday, but reminder set for next week
+  // Because deadline is past, task IS overdue!
+  const tLate = {
+    id: 2,
+    title: "Late task",
+    done: false,
+    dueDate: new Date(now - 24 * 3600 * 1000).toISOString(),
+    reminders: [{ id: "rem2", time: new Date(now + 48 * 3600 * 1000).toISOString(), notified: false }],
+    reminder: new Date(now + 48 * 3600 * 1000).toISOString()
+  };
+  assert.equal(isOverdue(tLate, now), true);
+
+  // Task 3: No due date, but has a past reminder -> fallback makes it overdue
+  const tFallback = {
+    id: 3,
+    title: "Quick reminder task",
+    done: false,
+    dueDate: null,
+    reminders: [{ id: "rem3", time: new Date(now - 1800 * 1000).toISOString(), notified: false }],
+    reminder: new Date(now - 1800 * 1000).toISOString()
+  };
+  assert.equal(isOverdue(tFallback, now), true);
+
+  // Urgency breakdown test with due dates
+  const breakdownStore = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal"],
+    todos: [tOnTrack, tLate, tFallback]
+  };
+  const breakdown = getTaskUrgencyBreakdown(breakdownStore, now);
+  assert.equal(breakdown.total, 3);
+  assert.equal(breakdown.overdue, 2); // tLate + tFallback
+  assert.equal(breakdown.upcoming, 1); // tOnTrack (due tomorrow)
+});
+
+test("compareTasks: sorts by dueDate first, then reminders", () => {
+  const now = new Date("2026-10-23T12:00:00.000Z").getTime();
+  const tEarlyDue = { id: 1, title: "Due early", done: false, dueDate: new Date(now + 3600 * 1000).toISOString() };
+  const tLateDue = { id: 2, title: "Due later", done: false, dueDate: new Date(now + 7200 * 1000).toISOString() };
+  const tReminderOnly = { id: 3, title: "Reminder only", done: false, reminder: new Date(now + 3600 * 1000).toISOString() };
+  const tNoDate = { id: 4, title: "No date", done: false, createdAt: 100 };
+
+  // Earliest due date comes first
+  assert.ok(compareTasks(tEarlyDue, tLateDue) < 0);
+  assert.ok(compareTasks(tLateDue, tEarlyDue) > 0);
+
+  // Same time: explicit due date comes before reminder-only
+  assert.ok(compareTasks(tEarlyDue, tReminderOnly) < 0);
+
+  // Date tasks come before undated tasks
+  assert.ok(compareTasks(tEarlyDue, tNoDate) < 0);
+  assert.ok(compareTasks(tReminderOnly, tNoDate) < 0);
+});
+
+test("legacy schema normalization: converts single reminder to reminders array", () => {
+  const legacyRaw = {
+    id: 999,
+    title: "Legacy task",
+    reminder: "2026-10-30T10:00:00.000Z",
+    notified: true
+  };
+  const normalized = normalizeTask(legacyRaw);
+  assert.ok(Array.isArray(normalized.reminders));
+  assert.equal(normalized.reminders.length, 1);
+  assert.equal(normalized.reminders[0].time, "2026-10-30T10:00:00.000Z");
+  assert.equal(normalized.reminders[0].notified, true);
+  assert.equal(normalized.reminder, "2026-10-30T10:00:00.000Z");
+  assert.equal(normalized.notified, true);
 });
 
 

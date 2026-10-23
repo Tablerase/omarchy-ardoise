@@ -377,7 +377,7 @@ omarchy-shell tablerase.ardoise searchProfiles "wor"   # -> ["work"]
 
 | Group | Commands |
 | :--- | :--- |
-| **Tasks** | `add`, `addDetailed`, `toggleTodo`, `update`, `remove`, `clear` |
+| **Tasks** | `add`, `addDetailed`, `setDueDate`, `clearDueDate`, `addReminder`, `removeReminder`, `clearReminders`, `toggleTodo`, `update`, `remove`, `clear` |
 | **Queries** | `list`, `get`, `count`, `profiles`, `searchProfiles`, `archived`, `archiveCount`, `unarchive`, `purgeArchived`, `whatsNew`, `markReleaseSeen`, `getProfileIcons` |
 | **Profiles** | `setProfile`, `setProfileIcon`, `getProfileIcons` |
 | **Panel** | `open`, `close`, `toggle`, `seedTutorial`, `help`, `resetReleaseHighlights` |

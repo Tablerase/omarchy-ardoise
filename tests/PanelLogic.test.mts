@@ -99,7 +99,8 @@ test("getNextSection: handles forward and backward focus transitions", () => {
 test("getNextSubSection & getPrevSubSection: navigates expanded task drawer hierarchy", () => {
   // Forward without codebase
   assert.equal(getNextSubSection("header", false), "notes");
-  assert.equal(getNextSubSection("notes", false), "reminders");
+  assert.equal(getNextSubSection("notes", false), "dueDate");
+  assert.equal(getNextSubSection("dueDate", false), "reminders");
   assert.equal(getNextSubSection("reminders", false), "profiles");
   assert.equal(getNextSubSection("profiles", false), "tags");
   assert.equal(getNextSubSection("tags", false), null);
@@ -112,12 +113,15 @@ test("getNextSubSection & getPrevSubSection: navigates expanded task drawer hier
   // Backward without codebase
   assert.equal(getPrevSubSection("tags", false), "profiles");
   assert.equal(getPrevSubSection("profiles", false), "reminders");
+  assert.equal(getPrevSubSection("reminders", false), "dueDate");
+  assert.equal(getPrevSubSection("dueDate", false), "notes");
 
   // Backward with codebase
   assert.equal(getPrevSubSection("tags", true), "codebase");
   assert.equal(getPrevSubSection("codebase", true), "profiles");
   assert.equal(getPrevSubSection("profiles", true), "reminders");
-  assert.equal(getPrevSubSection("reminders"), "notes");
+  assert.equal(getPrevSubSection("reminders"), "dueDate");
+  assert.equal(getPrevSubSection("dueDate"), "notes");
   assert.equal(getPrevSubSection("notes"), "header");
   assert.equal(getPrevSubSection("header"), null);
 });
@@ -186,6 +190,7 @@ test("handleMove: 2D navigation across tasks, sub-sections, and sections", () =>
   );
 
   let reminderVisibleIndex = -1;
+  let dueDateVisibleIndex = -1;
   let cycleFilterCallCount = 0;
 
   const mockRoot: any = {
@@ -198,14 +203,17 @@ test("handleMove: 2D navigation across tasks, sub-sections, and sections", () =>
     expandedTaskId: -1,
     expandedViaKeyboard: false,
     expandedSubSection: "header",
+    expandedDueDateIndex: 0,
     expandedReminderIndex: 0,
     expandedProfileIndex: 0,
+    dueDatePresets: TodoStore.getDueDatePresets(),
     reminderPresets: TodoStore.getReminderPresets(),
     footerButtonIndex: 0,
     focusInputField: () => { inputFocused = true; },
     releaseFocus: () => { releaseFocused = true; },
     ensureTaskVisible: (idx: number) => { visibleTaskIndex = idx; },
     ensureReassignProfileVisible: (idx: number) => { reassignVisibleIndex = idx; },
+    ensureDueDateVisible: (idx: number) => { dueDateVisibleIndex = idx; },
     ensureReminderVisible: (idx: number) => { reminderVisibleIndex = idx; },
     cycleProfileFilter: () => { cycleFilterCallCount++; }
   };
@@ -243,6 +251,17 @@ test("handleMove: 2D navigation across tasks, sub-sections, and sections", () =>
   handleMove(mockRoot, 1, 0, TodoStore);
   handleMove(mockRoot, -1, 0, TodoStore);
   assert.equal(cycleFilterCallCount, 0, "dx on notes should not cycle profile filter");
+
+  // Down -> dueDate (scrolls to index 0)
+  handleMove(mockRoot, 0, 1, TodoStore);
+  assert.equal(mockRoot.expandedSubSection, "dueDate");
+  assert.equal(mockRoot.expandedDueDateIndex, 0);
+  assert.equal(dueDateVisibleIndex, 0);
+
+  // Lateral motion on dueDate scrolls chips
+  handleMove(mockRoot, 1, 0, TodoStore);
+  assert.equal(mockRoot.expandedDueDateIndex, 1);
+  assert.equal(dueDateVisibleIndex, 1);
 
   // Down -> reminders (scrolls to index 0)
   handleMove(mockRoot, 0, 1, TodoStore);
@@ -286,6 +305,12 @@ test("handleMove: 2D navigation across tasks, sub-sections, and sections", () =>
   handleMove(mockRoot, 0, -1, TodoStore);
   assert.equal(mockRoot.expandedSubSection, "reminders");
   assert.equal(reminderVisibleIndex, 1);
+
+  // Up -> dueDate (ensures current due date visible)
+  dueDateVisibleIndex = -1;
+  handleMove(mockRoot, 0, -1, TodoStore);
+  assert.equal(mockRoot.expandedSubSection, "dueDate");
+  assert.equal(dueDateVisibleIndex, 1);
 
   // Up -> notes
   handleMove(mockRoot, 0, -1, TodoStore);

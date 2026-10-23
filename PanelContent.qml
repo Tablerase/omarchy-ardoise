@@ -145,6 +145,8 @@ Item {
   property bool showKeyHelp: false
   property bool showGitModal: false
   property bool showArchiveModal: false
+  property bool showDatePickerModal: false
+  property var datePickerTask: null
   property bool showReminderPickerModal: false
   property var reminderPickerTask: null
   property bool showTaskMenu: false
@@ -170,7 +172,8 @@ Item {
     }
   }
 
-  property string expandedSubSection: "header" // "header" | "notes" | "reminders" | "profiles" | "codebase" | "tags"
+  property string expandedSubSection: "header" // "header" | "notes" | "dueDate" | "reminders" | "profiles" | "codebase" | "tags"
+  property int expandedDueDateIndex: 0
   property int expandedReminderIndex: 0
   property int expandedProfileIndex: 0
   property int expandedTagIndex: -1
@@ -689,9 +692,11 @@ Item {
   }
 
   property var reminderPresets: TodoStore.getReminderPresets()
+  property var dueDatePresets: TodoStore.getDueDatePresets()
 
   function refreshReminderPresets() {
     reminderPresets = TodoStore.getReminderPresets()
+    dueDatePresets = TodoStore.getDueDatePresets()
   }
   readonly property bool activeFocusBlocked: Boolean(
     (newTodoField && newTodoField.activeFocus) ||
@@ -701,12 +706,14 @@ Item {
     root.showKeyHelp ||
     root.showGitModal ||
     root.showArchiveModal ||
+    root.showDatePickerModal ||
     root.showReminderPickerModal ||
     (root.editingTaskId !== undefined && root.editingTaskId !== null && root.editingTaskId !== -1) ||
     (root.activeSearchTaskId !== undefined && root.activeSearchTaskId !== null && root.activeSearchTaskId !== -1) ||
     (typeof helpModal !== "undefined" && helpModal && (helpModal.isOpen || helpModal.searchFieldActiveFocus)) ||
     (typeof gitModal !== "undefined" && gitModal && gitModal.isOpen) ||
     (typeof archiveModal !== "undefined" && archiveModal && archiveModal.isOpen) ||
+    (typeof datePickerModal !== "undefined" && datePickerModal && datePickerModal.isOpen) ||
     (typeof reminderPickerModal !== "undefined" && reminderPickerModal && reminderPickerModal.isOpen)
   )
 
@@ -1028,6 +1035,24 @@ Item {
 
   function closeArchiveModal() {
     root.showArchiveModal = false
+  }
+
+  // ---- Custom date picker (due date) ----------------------------------------
+  function openCustomDatePicker(task) {
+    savePendingNotes()
+    root.releaseFocus()
+    var t = task || root.currentTask()
+    if (!t) return
+    root.datePickerTask = t
+    root.showDatePickerModal = true
+    if (datePickerModal && datePickerModal.open) {
+      datePickerModal.open(t.dueDate || "")
+    }
+  }
+
+  function closeDatePickerModal() {
+    root.showDatePickerModal = false
+    root.datePickerTask = null
   }
 
   // ---- Custom reminder picker -----------------------------------------------
@@ -2222,7 +2247,7 @@ Item {
 
               readonly property alias descAreaInstance: descArea
               readonly property bool hasNotes: Boolean(itemRow.modelData.description && itemRow.modelData.description.trim().length > 0)
-              readonly property bool hasChips: Boolean(itemRow.modelData.repo || (itemRow.modelData.tags && itemRow.modelData.tags.length > 0) || itemRow.modelData.reminder)
+              readonly property bool hasChips: Boolean(itemRow.modelData.dueDate || itemRow.modelData.reminder || (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0) || itemRow.modelData.repo || (itemRow.modelData.tags && itemRow.modelData.tags.length > 0))
               readonly property bool hasBadges: hasChips
               readonly property bool isEditing: root.editingTaskId === itemRow.modelData.id
               readonly property bool isCursorSelected: root.cursorActive && (root.focusSection === "tasks") && (delegateRoot.index === root.cursorIndex)
@@ -2230,7 +2255,16 @@ Item {
               readonly property bool isExpanded: root.expandedTaskId === itemRow.modelData.id
               readonly property bool isDone: delegateRoot.isDone
               readonly property bool isOverdueTask: !isDone && TodoStore.isOverdue(itemRow.modelData)
-              readonly property bool isDueTodayTask: !isDone && !isOverdueTask && Boolean(itemRow.modelData.reminder) && (new Date(itemRow.modelData.reminder).toDateString() === new Date().toDateString())
+              readonly property bool isDueTodayTask: !isDone && !isOverdueTask && (
+                (Boolean(itemRow.modelData.dueDate) && (new Date(itemRow.modelData.dueDate).toDateString() === new Date().toDateString())) ||
+                (Boolean(itemRow.modelData.reminder) && (new Date(itemRow.modelData.reminder).toDateString() === new Date().toDateString()))
+              )
+
+              function ensureDueDateVisible(idx) {
+                if (dueDatePillsFlickable) {
+                  dueDatePillsFlickable.ensureVisible(idx)
+                }
+              }
 
               function ensureReminderVisible(idx) {
                 if (reminderPillsFlickable) {
@@ -2826,22 +2860,53 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Style.space(4)
 
-                        // Reminder chip
+                        // Due date chip (deadline indicator)
                         Ui.Chip {
-                          id: remBadge
-                          visible: Boolean(itemRow.modelData.reminder)
+                          id: dueBadge
+                          visible: Boolean(itemRow.modelData.dueDate)
                           anchors.verticalCenter: parent.verticalCenter
                           variant: "time"
-                          text: TodoStore.formatReminder(itemRow.modelData.reminder)
+                          iconText: itemRow.isOverdueTask ? "󱫌" : "󰃭"
+                          text: TodoStore.formatDueDate(itemRow.modelData.dueDate)
                           isOverdue: itemRow.isOverdueTask
                           isDueToday: itemRow.isDueTodayTask
                           isDone: itemRow.isDone
                           warningColor: root.warningColor
                           tooltipText: {
-                            if (!itemRow.modelData.reminder) return ""
-                            var d = new Date(itemRow.modelData.reminder)
-                            var prefix = itemRow.isOverdueTask ? "Overdue: " : (itemRow.isDueTodayTask ? "Due today: " : "Reminder: ")
-                            return prefix + (isNaN(d.getTime()) ? itemRow.modelData.reminder : d.toLocaleString()) + "\nClick to configure reminders"
+                            if (!itemRow.modelData.dueDate) return ""
+                            var d = new Date(itemRow.modelData.dueDate)
+                            var prefix = itemRow.isOverdueTask ? "Overdue deadline: " : (itemRow.isDueTodayTask ? "Due today: " : "Deadline: ")
+                            return prefix + (isNaN(d.getTime()) ? itemRow.modelData.dueDate : d.toLocaleString()) + "\nClick to configure due date"
+                          }
+                          maximumWidth: Style.space(120)
+                          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+                          onClicked: {
+                            root.savePendingNotes()
+                            root.cursorIndex = delegateRoot.index
+                            root.expandedTaskId = itemRow.modelData.id
+                            root.expandedViaKeyboard = true
+                            root.expandedSubSection = "dueDate"
+                            root.expandedDueDateIndex = 0
+                            root.ensureTaskVisible(delegateRoot.index, true)
+                          }
+                        }
+
+                        // Reminder chip (scheduled alerts indicator)
+                        Ui.Chip {
+                          id: remBadge
+                          visible: Boolean(itemRow.modelData.reminder || (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0))
+                          anchors.verticalCenter: parent.verticalCenter
+                          variant: "time"
+                          iconText: "󰥔"
+                          text: TodoStore.formatReminderBadge(itemRow.modelData.reminders || itemRow.modelData.reminder)
+                          isOverdue: !itemRow.modelData.dueDate && itemRow.isOverdueTask
+                          isDueToday: !itemRow.modelData.dueDate && itemRow.isDueTodayTask
+                          isDone: itemRow.isDone
+                          warningColor: root.warningColor
+                          tooltipText: {
+                            var rems = itemRow.modelData.reminders || []
+                            var count = rems.length || (itemRow.modelData.reminder ? 1 : 0)
+                            return count + " scheduled reminder" + (count === 1 ? "" : "s") + "\nClick to configure reminders"
                           }
                           maximumWidth: Style.space(110)
                           fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
@@ -3002,6 +3067,63 @@ Item {
                   }
                 }
 
+                // Due Date Presets Row (Compact single-line horizontal scrollable row with auto-scroll)
+                Item {
+                  id: dueDateContainer
+                  width: parent.width
+                  implicitHeight: Style.space(26)
+
+                  Row {
+                    id: dueDateLabelRow
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.topMargin: (Style.space(22) - implicitHeight) / 2
+                    spacing: Style.space(4)
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "󰃭 Due:"
+                      color: (root.expandedSubSection === "dueDate") ? Color.accent : Color.muted
+                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                      font.pixelSize: Style.space(9.5)
+                      font.bold: root.expandedSubSection === "dueDate"
+                    }
+                  }
+
+                  Ui.ReminderPills {
+                    id: dueDatePillsFlickable
+                    anchors.left: dueDateLabelRow.right
+                    anchors.leftMargin: Style.space(4)
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    fadeColor: root.expandedCardColor
+                    presets: root.dueDatePresets
+                    formatSelected: TodoStore.formatDueDate
+                    selectedValue: itemRow.modelData.dueDate || ""
+                    hasReminder: Boolean(itemRow.modelData.dueDate)
+                    focusedIndex: root.expandedDueDateIndex
+                    isNavFocused: root.expandedSubSection === "dueDate"
+                    bar: root.bar
+                    barForeground: root.barForeground
+                    onReminderSelected: function(val, idx, pIdx) {
+                      root.expandedDueDateIndex = idx
+                      itemRow.ensureDueDateVisible(idx)
+                      root.updateTodo(itemRow.modelData.id, { dueDate: val })
+                    }
+                    onCustomSelected: function(idx) {
+                      root.expandedDueDateIndex = idx
+                      itemRow.ensureDueDateVisible(idx)
+                      root.openCustomDatePicker(itemRow.modelData)
+                    }
+                    onClearSelected: function(idx) {
+                      root.expandedDueDateIndex = idx
+                      itemRow.ensureDueDateVisible(idx)
+                      root.updateTodo(itemRow.modelData.id, { dueDate: null })
+                    }
+                  }
+                }
+
                 // Reminder Presets Row (Compact single-line horizontal scrollable row with auto-scroll)
                 Item {
                   id: reminderContainer
@@ -3035,7 +3157,7 @@ Item {
                     fadeColor: root.expandedCardColor
                     presets: root.reminderPresets
                     selectedValue: (itemRow.modelData.reminder && itemRow.modelData.reminder.preset) ? itemRow.modelData.reminder.preset : (itemRow.modelData.reminder || "")
-                    hasReminder: Boolean(itemRow.modelData.reminder)
+                    hasReminder: Boolean(itemRow.modelData.reminder || (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0))
                     focusedIndex: root.expandedReminderIndex
                     isNavFocused: root.expandedSubSection === "reminders"
                     bar: root.bar
@@ -3046,7 +3168,12 @@ Item {
                       var freshRem = (typeof TodoStore !== "undefined" && typeof TodoStore.computePresetReminder === "function" && typeof pIdx === "number")
                         ? TodoStore.computePresetReminder(pIdx)
                         : val
-                      root.updateTodo(itemRow.modelData.id, { reminder: freshRem })
+                      if (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0) {
+                        root.store = TodoStore.addReminder(root.store, itemRow.modelData.id, freshRem)
+                        root.saveStore(root.store)
+                      } else {
+                        root.updateTodo(itemRow.modelData.id, { reminder: freshRem })
+                      }
                     }
                     onCustomSelected: function(idx) {
                       root.expandedReminderIndex = idx
@@ -3056,7 +3183,7 @@ Item {
                     onClearSelected: function(idx) {
                       root.expandedReminderIndex = idx
                       itemRow.ensureReminderVisible(idx)
-                      root.updateTodo(itemRow.modelData.id, { reminder: null })
+                      root.updateTodo(itemRow.modelData.id, { reminder: null, reminders: [] })
                     }
                   }
                 }
@@ -3583,6 +3710,34 @@ Item {
     barForeground: root.barForeground
     onCloseRequested: {
       root.showArchiveModal = false
+      root.returnFocusRequested()
+    }
+  }
+
+  // Custom date picker overlay modal (due date)
+  Ui.DatePicker {
+    id: datePickerModal
+    isOpen: root.showDatePickerModal
+    bar: root.bar
+    accentColor: Color.accent
+    barForeground: root.barForeground
+    warningColor: root.warningColor
+    onDateConfirmed: function(iso) {
+      if (root.datePickerTask) {
+        root.updateTodo(root.datePickerTask.id, { dueDate: iso })
+      }
+      root.closeDatePickerModal()
+      root.returnFocusRequested()
+    }
+    onDateCleared: function() {
+      if (root.datePickerTask) {
+        root.updateTodo(root.datePickerTask.id, { dueDate: null })
+      }
+      root.closeDatePickerModal()
+      root.returnFocusRequested()
+    }
+    onCloseRequested: {
+      root.closeDatePickerModal()
       root.returnFocusRequested()
     }
   }

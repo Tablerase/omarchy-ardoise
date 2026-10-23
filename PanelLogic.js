@@ -383,7 +383,8 @@ function getNextSection(current, direction) {
  */
 function getNextSubSection(current, hasCodebase) {
   if (current === "header") return "notes";
-  if (current === "notes") return "reminders";
+  if (current === "notes") return "dueDate";
+  if (current === "dueDate") return "reminders";
   if (current === "reminders") return "profiles";
   if (current === "profiles") return hasCodebase ? "codebase" : "tags";
   if (current === "codebase") return "tags";
@@ -400,7 +401,8 @@ function getPrevSubSection(current, hasCodebase) {
   if (current === "tags") return hasCodebase ? "codebase" : "profiles";
   if (current === "codebase") return "profiles";
   if (current === "profiles") return "reminders";
-  if (current === "reminders") return "notes";
+  if (current === "reminders") return "dueDate";
+  if (current === "dueDate") return "notes";
   if (current === "notes") return "header";
   return null;
 }
@@ -414,6 +416,11 @@ function handleEscape(root) {
   if (root.showTaskMenu) {
     if (typeof root.closeTaskMenu === "function") root.closeTaskMenu();
     else root.showTaskMenu = false;
+    return true;
+  }
+  if (root.showDatePickerModal) {
+    if (typeof root.closeDatePickerModal === "function") root.closeDatePickerModal();
+    else root.showDatePickerModal = false;
     return true;
   }
   if (root.showReminderPickerModal) {
@@ -511,6 +518,12 @@ function handleMove(root, dx, dy, TodoStore) {
         if (root.expandedSubSection === "header") {
           root.expandedSubSection = "notes";
         } else if (root.expandedSubSection === "notes") {
+          root.expandedSubSection = "dueDate";
+          root.expandedDueDateIndex = 0;
+          if (typeof root.ensureDueDateVisible === "function") {
+            root.ensureDueDateVisible(0);
+          }
+        } else if (root.expandedSubSection === "dueDate") {
           root.expandedSubSection = "reminders";
           root.expandedReminderIndex = 0;
           if (typeof root.ensureReminderVisible === "function") {
@@ -556,6 +569,11 @@ function handleMove(root, dx, dy, TodoStore) {
             root.ensureReminderVisible(root.expandedReminderIndex);
           }
         } else if (root.expandedSubSection === "reminders") {
+          root.expandedSubSection = "dueDate";
+          if (typeof root.ensureDueDateVisible === "function") {
+            root.ensureDueDateVisible(root.expandedDueDateIndex || 0);
+          }
+        } else if (root.expandedSubSection === "dueDate") {
           root.expandedSubSection = "notes";
         } else if (root.expandedSubSection === "notes") {
           root.expandedSubSection = "header";
@@ -571,7 +589,14 @@ function handleMove(root, dx, dy, TodoStore) {
         }
         return;
       } else if (dx !== 0) {
-        if (root.expandedSubSection === "reminders") {
+        if (root.expandedSubSection === "dueDate") {
+          var maxDue = (root.dueDatePresets ? root.dueDatePresets.length : 4) + 1 + (currentTask.dueDate ? 1 : 0);
+          root.expandedDueDateIndex = Math.max(0, Math.min(maxDue - 1, (root.expandedDueDateIndex || 0) + dx));
+          if (typeof root.ensureDueDateVisible === "function") {
+            root.ensureDueDateVisible(root.expandedDueDateIndex);
+          }
+          return;
+        } else if (root.expandedSubSection === "reminders") {
           var maxRem = root.reminderPresets.length + 1 + (currentTask.reminder ? 1 : 0);
           root.expandedReminderIndex = Math.max(0, Math.min(maxRem - 1, root.expandedReminderIndex + dx));
           if (typeof root.ensureReminderVisible === "function") {
@@ -972,6 +997,29 @@ function handleActivate(root, TodoStore) {
         if (root.expandedTaskId === task.id && root.expandedSubSection !== "header") {
           if (root.expandedSubSection === "notes") {
             if (typeof root.focusNotesEditor === "function" && root.focusNotesEditor()) return;
+          } else if (root.expandedSubSection === "dueDate") {
+            var isCustomDue = Boolean(task.dueDate && !isPresetReminder(root.dueDatePresets, task.dueDate));
+            var dueLen = root.dueDatePresets ? root.dueDatePresets.length : 0;
+            if (isCustomDue) {
+              if (root.expandedDueDateIndex === 0) {
+                if (typeof root.openCustomDatePicker === "function") root.openCustomDatePicker(task);
+              } else if (root.expandedDueDateIndex >= 1 && root.expandedDueDateIndex <= dueLen) {
+                var dIdx = root.expandedDueDateIndex - 1;
+                var freshDue = root.dueDatePresets[dIdx].value;
+                root.updateTodo(task.id, { dueDate: freshDue });
+              } else {
+                root.updateTodo(task.id, { dueDate: null });
+              }
+            } else {
+              if (root.expandedDueDateIndex < dueLen) {
+                var freshDueVal = root.dueDatePresets[root.expandedDueDateIndex].value;
+                root.updateTodo(task.id, { dueDate: freshDueVal });
+              } else if (root.expandedDueDateIndex === dueLen) {
+                if (typeof root.openCustomDatePicker === "function") root.openCustomDatePicker(task);
+              } else {
+                root.updateTodo(task.id, { dueDate: null });
+              }
+            }
           } else if (root.expandedSubSection === "reminders") {
             var isCustomSel = Boolean(task.reminder && !isPresetReminder(root.reminderPresets, task.reminder));
             var presetsLen = root.reminderPresets ? root.reminderPresets.length : 0;
@@ -1069,6 +1117,29 @@ function handleReturn(root, TodoStore) {
         if (root.expandedTaskId === task.id && root.expandedSubSection !== "header") {
           if (root.expandedSubSection === "notes") {
             if (typeof root.focusNotesEditor === "function" && root.focusNotesEditor()) return;
+          } else if (root.expandedSubSection === "dueDate") {
+            var isCustomDue = Boolean(task.dueDate && !isPresetReminder(root.dueDatePresets, task.dueDate));
+            var dueLen = root.dueDatePresets ? root.dueDatePresets.length : 0;
+            if (isCustomDue) {
+              if (root.expandedDueDateIndex === 0) {
+                if (typeof root.openCustomDatePicker === "function") root.openCustomDatePicker(task);
+              } else if (root.expandedDueDateIndex >= 1 && root.expandedDueDateIndex <= dueLen) {
+                var dIdx = root.expandedDueDateIndex - 1;
+                var freshDue = root.dueDatePresets[dIdx].value;
+                root.updateTodo(task.id, { dueDate: freshDue });
+              } else {
+                root.updateTodo(task.id, { dueDate: null });
+              }
+            } else {
+              if (root.expandedDueDateIndex < dueLen) {
+                var freshDueVal = root.dueDatePresets[root.expandedDueDateIndex].value;
+                root.updateTodo(task.id, { dueDate: freshDueVal });
+              } else if (root.expandedDueDateIndex === dueLen) {
+                if (typeof root.openCustomDatePicker === "function") root.openCustomDatePicker(task);
+              } else {
+                root.updateTodo(task.id, { dueDate: null });
+              }
+            }
           } else if (root.expandedSubSection === "reminders") {
             var isCustomSelReturn = Boolean(task.reminder && !isPresetReminder(root.reminderPresets, task.reminder));
             var presetsLenReturn = root.reminderPresets ? root.reminderPresets.length : 0;

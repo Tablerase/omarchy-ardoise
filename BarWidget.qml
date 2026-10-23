@@ -1120,7 +1120,7 @@ BarWidget {
       return "ok"
     }
     function add(task: string): string { root.addTodo(task); return "ok" }
-    function addDetailed(task: string, notes: string, reminder: string): string {
+    function addDetailed(task: string, notes: string, reminder: string, dueDate: string): string {
       var t = String(task || "").trim()
       var d = String(notes || "")
       var r = reminder && String(reminder).trim() ? String(reminder).trim() : null
@@ -1134,7 +1134,64 @@ BarWidget {
         var custom = TodoStore.parseCustomReminder(r)
         if (custom && custom.iso) finalRem = custom.iso
       }
-      root.addTodo(t, d, null, finalRem)
+      var dueStr = (dueDate !== undefined && dueDate && String(dueDate).trim()) ? String(dueDate).trim() : null
+      var finalDue = dueStr
+      if (dueStr && TodoStore && typeof TodoStore.parseCustomDate === "function") {
+        var parsedDue = TodoStore.parseCustomDate(dueStr)
+        if (parsedDue && parsedDue.iso) finalDue = parsedDue.iso
+      }
+      if (finalDue) {
+        root.saveStore(TodoStore.addTodo(root.store, t, d, null, finalRem, null, null, finalDue), "Add task")
+      } else {
+        root.addTodo(t, d, null, finalRem)
+      }
+      return "ok"
+    }
+    function setDueDate(idStr: string, dateStr: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      var d = String(dateStr || "").trim()
+      var finalDue = d
+      if (d.length > 0 && TodoStore && typeof TodoStore.parseCustomDate === "function") {
+        var parsed = TodoStore.parseCustomDate(d)
+        if (parsed && parsed.iso) finalDue = parsed.iso
+      }
+      root.updateTodo(id, { dueDate: finalDue.length > 0 ? finalDue : null })
+      return "ok"
+    }
+    function clearDueDate(idStr: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      root.updateTodo(id, { dueDate: null })
+      return "ok"
+    }
+    function addReminder(idStr: string, reminderStr: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      var r = String(reminderStr || "").trim()
+      if (!r) return "invalid_reminder"
+      var finalRem = r
+      var computed = (TodoStore && typeof TodoStore.computePresetReminder === "function")
+        ? TodoStore.computePresetReminder(r)
+        : null
+      if (computed) finalRem = computed
+      else if (TodoStore && typeof TodoStore.parseCustomReminder === "function") {
+        var parsed = TodoStore.parseCustomReminder(r)
+        if (parsed && parsed.iso) finalRem = parsed.iso
+      }
+      root.saveStore(TodoStore.addReminder(root.store, id, finalRem), "Add reminder")
+      return "ok"
+    }
+    function removeReminder(idStr: string, reminderIdOrIdx: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      root.saveStore(TodoStore.removeReminder(root.store, id, reminderIdOrIdx), "Remove reminder")
+      return "ok"
+    }
+    function clearReminders(idStr: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      root.saveStore(TodoStore.clearReminders(root.store, id), "Clear reminders")
       return "ok"
     }
     function toggleTodo(idStr: string): string {
@@ -1162,6 +1219,13 @@ BarWidget {
           } else if (remStr.length > 0 && TodoStore && typeof TodoStore.parseCustomReminder === "function") {
             var parsed = TodoStore.parseCustomReminder(remStr)
             if (parsed && parsed.iso) fields.reminder = parsed.iso
+          }
+        }
+        if (fields && fields.dueDate && typeof fields.dueDate === "string") {
+          var dueInput = fields.dueDate.trim()
+          if (dueInput.length > 0 && TodoStore && typeof TodoStore.parseCustomDate === "function") {
+            var parsedD = TodoStore.parseCustomDate(dueInput)
+            if (parsedD && parsedD.iso) fields.dueDate = parsedD.iso
           }
         }
         root.updateTodo(id, fields)
