@@ -605,11 +605,18 @@ ShellRoot {
                         return;
                     }
                 }
-                // Moving down after Escape from notes enters reminders sub-section
+                // Moving down after Escape from notes enters dueDate sub-section
+                panelContent.handleMove(0, 1);
+                if (panelContent.expandedSubSection !== "dueDate" || panelContent.expandedTaskId !== testTask.id) {
+                    console.error("[TEST FAIL] handleMove(0, 1) after notes Escape failed to enter dueDate");
+                    Qt.exit(130);
+                    return;
+                }
+                // Moving down after dueDate enters reminders sub-section
                 panelContent.handleMove(0, 1);
                 if (panelContent.expandedSubSection !== "reminders" || panelContent.expandedTaskId !== testTask.id) {
-                    console.error("[TEST FAIL] handleMove(0, 1) after notes Escape failed to enter reminders");
-                    Qt.exit(130);
+                    console.error("[TEST FAIL] handleMove(0, 1) after dueDate failed to enter reminders");
+                    Qt.exit(131);
                     return;
                 }
                 // Lateral navigation on reminders cycles presets and triggers ensureReminderVisible
