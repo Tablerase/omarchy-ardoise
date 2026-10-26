@@ -1345,19 +1345,40 @@ function addReminder(store, taskId, reminderTime, label) {
     if (String(s.todos[i].id) === String(taskId)) {
       var t = s.todos[i]
       if (!Array.isArray(t.reminders)) t.reminders = []
-      var remId = "rem_" + t.id + "_" + now + "_" + t.reminders.length
-      t.reminders.push({
-        id: remId,
-        time: String(reminderTime),
-        notified: false,
-        label: label ? String(label) : undefined
+      if (t.reminders.length === 0 && t.reminder) {
+        t.reminders.push({
+          id: "rem_" + t.id + "_0",
+          time: String(t.reminder),
+          notified: Boolean(t.notified)
+        })
+      }
+      var exists = false
+      for (var ex = 0; ex < t.reminders.length; ex++) {
+        if (t.reminders[ex].time === String(reminderTime)) {
+          exists = true
+          break
+        }
+      }
+      if (!exists) {
+        var remId = "rem_" + t.id + "_" + now + "_" + t.reminders.length
+        t.reminders.push({
+          id: remId,
+          time: String(reminderTime),
+          notified: false,
+          label: label ? String(label) : undefined
+        })
+      }
+      t.reminders.sort(function (a, b) {
+        var ta = new Date(a.time).getTime()
+        var tb = new Date(b.time).getTime()
+        return (isNaN(ta) ? 0 : ta) - (isNaN(tb) ? 0 : tb)
       })
       t.updatedAt = now
       var actRem = null
       for (var r = 0; r < t.reminders.length; r++) {
         if (!t.reminders[r].notified && !actRem) actRem = t.reminders[r].time
       }
-      t.reminder = actRem || t.reminders[0].time
+      t.reminder = actRem || (t.reminders.length > 0 ? t.reminders[0].time : null)
       t.notified = false
       break
     }

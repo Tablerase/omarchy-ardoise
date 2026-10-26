@@ -147,6 +147,9 @@ Item {
     calMonth = initDate.getMonth()
     manualText = ""
     parsedResult = null
+    if (manualInput && typeof manualInput.clear === "function") {
+      manualInput.clear()
+    }
     pickerSection = "input"
     stepperIndex = 0
     timeSubFocus = "hours"
@@ -161,6 +164,11 @@ Item {
 
   function close() {
     isOpen = false
+    manualText = ""
+    parsedResult = null
+    if (manualInput && typeof manualInput.clear === "function") {
+      manualInput.clear()
+    }
     root.closeRequested()
   }
 
@@ -304,6 +312,11 @@ Item {
     root.confirmed(iso)
     root.dateConfirmed(iso)
     root.reminderConfirmed(iso)
+    manualText = ""
+    parsedResult = null
+    if (manualInput && typeof manualInput.clear === "function") {
+      manualInput.clear()
+    }
     root.isOpen = false
   }
 

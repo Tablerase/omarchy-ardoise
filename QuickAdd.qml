@@ -1666,7 +1666,7 @@ Item {
 
             Text {
               anchors.verticalCenter: parent.verticalCenter
-              text: (root.selectedReminders && root.selectedReminders.length > 1) ? "󰥔 Reminders:" : "󰥔 Remind:"
+              text: (root.selectedReminders && root.selectedReminders.length > 1) ? "󰥔 Reminders:" : "󰥔 Reminder:"
               color: (root.focusSection === "reminders") ? Color.accent : Color.muted
               font.family: Style.font.family
               font.pixelSize: Style.space(9.5)

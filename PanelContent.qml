@@ -634,6 +634,8 @@ Item {
       cur.repo = upd.repo
       cur.tags = upd.tags
       cur.location = upd.location
+      cur.dueDate = upd.dueDate
+      cur.reminders = upd.reminders
       cur.reminder = upd.reminder
       cur.notified = upd.notified
       cur.updatedAt = upd.updatedAt
@@ -878,6 +880,31 @@ Item {
     syncFilteredTodos()
   }
 
+  function saveStore(newStore, actionName) {
+    if (barWidget && typeof barWidget.saveStore === "function") {
+      barWidget.saveStore(newStore, actionName)
+      if (barWidget.store) root.store = barWidget.store
+    } else {
+      root.store = newStore
+    }
+    syncFilteredTodos()
+  }
+
+  function addReminder(taskId, reminderTime, label) {
+    var newStore = TodoStore.addReminder(root.store, taskId, reminderTime, label)
+    root.saveStore(newStore, "Add reminder")
+  }
+
+  function removeReminder(taskId, reminderIdOrIdx) {
+    var newStore = TodoStore.removeReminder(root.store, taskId, reminderIdOrIdx)
+    root.saveStore(newStore, "Remove reminder")
+  }
+
+  function clearReminders(taskId) {
+    var newStore = TodoStore.clearReminders(root.store, taskId)
+    root.saveStore(newStore, "Clear reminders")
+  }
+
   function startEditingTask(id) {
     savePendingNotes()
     root.editingTaskId = id
@@ -1076,7 +1103,7 @@ Item {
   }
 
   // ---- Custom reminder picker -----------------------------------------------
-  function openCustomReminderPicker(task) {
+  function openCustomReminderPicker(task, initialIso) {
     savePendingNotes()
     root.releaseFocus()
     var t = task || root.currentTask()
@@ -1084,7 +1111,7 @@ Item {
     root.reminderPickerTask = t
     root.showReminderPickerModal = true
     if (reminderPickerModal && reminderPickerModal.open) {
-      reminderPickerModal.open(t.reminder || "")
+      reminderPickerModal.open(initialIso || "")
     }
   }
 
@@ -3200,23 +3227,25 @@ Item {
                       var freshRem = (typeof TodoStore !== "undefined" && typeof TodoStore.computePresetReminder === "function" && typeof pIdx === "number")
                         ? TodoStore.computePresetReminder(pIdx)
                         : val
-                      root.store = TodoStore.addReminder(root.store, itemRow.modelData.id, freshRem)
-                      root.saveStore(root.store, "Add reminder")
+                      root.addReminder(itemRow.modelData.id, freshRem)
                     }
                     onCustomSelected: function(idx) {
                       root.expandedReminderIndex = idx
                       itemRow.ensureReminderVisible(idx)
-                      root.openCustomReminderPicker(itemRow.modelData)
+                      root.openCustomReminderPicker(itemRow.modelData, "")
+                    }
+                    onReminderClicked: function(item, idx) {
+                      root.expandedReminderIndex = idx
+                      itemRow.ensureReminderVisible(idx)
+                      root.openCustomReminderPicker(itemRow.modelData, (item && item.time) ? item.time : item)
                     }
                     onRemoveReminderRequested: function(remId, idx) {
-                      root.store = TodoStore.removeReminder(root.store, itemRow.modelData.id, remId)
-                      root.saveStore(root.store, "Remove reminder")
+                      root.removeReminder(itemRow.modelData.id, remId)
                     }
                     onClearSelected: function(idx) {
                       root.expandedReminderIndex = 0
                       itemRow.ensureReminderVisible(0)
-                      root.store = TodoStore.clearReminders(root.store, itemRow.modelData.id)
-                      root.saveStore(root.store, "Clear reminders")
+                      root.clearReminders(itemRow.modelData.id)
                     }
                   }
                 }
@@ -3786,16 +3815,14 @@ Item {
     warningColor: root.warningColor
     onReminderConfirmed: function(iso) {
       if (root.reminderPickerTask) {
-        root.store = TodoStore.addReminder(root.store, root.reminderPickerTask.id, iso)
-        root.saveStore(root.store, "Add reminder")
+        root.addReminder(root.reminderPickerTask.id, iso)
       }
       root.closeReminderPickerModal()
       root.returnFocusRequested()
     }
     onReminderCleared: function() {
       if (root.reminderPickerTask) {
-        root.store = TodoStore.clearReminders(root.store, root.reminderPickerTask.id)
-        root.saveStore(root.store, "Clear reminders")
+        root.clearReminders(root.reminderPickerTask.id)
       }
       root.closeReminderPickerModal()
       root.returnFocusRequested()
