@@ -9,6 +9,7 @@
 
 set -euo pipefail
 export MISE_QUIET=1
+export GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh -o BatchMode=yes}"
 
 # Prevent option injection
 if [[ "${1:-}" =~ ^- ]]; then

@@ -57,20 +57,38 @@ Item {
 
     for (var i = 0; i < due.length; i++) {
       var task = due[i]
-      var reminderKey = String(task.id) + "_" + String(task.reminder)
-      if (root.sentNotifications[reminderKey]) {
-        // Already notified in this session
-        idsToMark.push(task.id)
-        continue
+      var remsToProcess = []
+      if (Array.isArray(task.reminders) && task.reminders.length > 0) {
+        var nowMs = Date.now()
+        for (var r = 0; r < task.reminders.length; r++) {
+          var remItem = task.reminders[r]
+          if (!remItem.notified) {
+            var rt = new Date(remItem.time).getTime()
+            if (!isNaN(rt) && rt <= nowMs) {
+              remsToProcess.push(remItem)
+            }
+          }
+        }
+      } else if (task.reminder && !task.notified) {
+        remsToProcess.push({ id: "rem_" + task.id + "_0", time: task.reminder })
       }
-      root.sentNotifications[reminderKey] = true
-      toNotify.push(task)
-      idsToMark.push(task.id)
+
+      for (var rp = 0; rp < remsToProcess.length; rp++) {
+        var curRem = remsToProcess[rp]
+        var reminderKey = String(task.id) + "_" + String(curRem.id) + "_" + String(curRem.time)
+        if (root.sentNotifications[reminderKey]) {
+          idsToMark.push(task.id)
+          continue
+        }
+        root.sentNotifications[reminderKey] = true
+        toNotify.push({ task: task, reminder: curRem })
+        idsToMark.push(task.id)
+      }
     }
 
     // Fire notifications only for unsent reminders
     for (var j = 0; j < toNotify.length; j++) {
-      var t = toNotify[j]
+      var t = toNotify[j].task
       var prof = TodoStore.cleanProfileName(t.profile)
       var glyph = TodoStore.getProfileGlyph(prof, root.store)
       var headline = "[" + prof + "] Task Reminder"

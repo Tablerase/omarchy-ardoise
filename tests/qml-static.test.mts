@@ -478,6 +478,19 @@ test("UI Ergonomics & Shortcuts Integrity: Action buttons focus, help Backspace 
       reminderPillsContent.includes("rightPadding: Style.space(6)"),
     "ReminderPills must include left and right padding to avoid edge chip scale cropping"
   );
+  assert.ok(
+    reminderPillsContent.includes("property var reminders:") &&
+      reminderPillsContent.includes("activeRemindersRepeater") &&
+      reminderPillsContent.includes("removeReminderRequested") &&
+      reminderPillsContent.includes("remRemoveBtn"),
+    "ReminderPills must support active reminders list, removal button, and removeReminderRequested signal"
+  );
+  assert.ok(
+    quickAddContent.includes("property var selectedReminders:") &&
+      quickAddContent.includes("property var draftReminders:") &&
+      panelContent.includes("onRemoveReminderRequested:"),
+    "QuickAdd and PanelContent must integrate multiple reminders state and removal signal"
+  );
   const profileSelectorContent = fs.readFileSync(path.join(repoDir, "ui", "ProfileSelector.qml"), "utf8");
   assert.ok(
     profileSelectorContent.includes("leftPadding: Style.space(6)") &&
@@ -1928,6 +1941,49 @@ test("QuickAdd Task Input Tag Autocompletion & Dynamic Tags Row Contract", () =>
   assert.ok(
     quickAddContent.includes("taskInput.text.replace(new RegExp("),
     "QuickAdd removeEditTag must remove tag from taskInput text when present as hashtag"
+  );
+});
+
+test("QuickAdd Due Date Integration & DatePicker Contract", () => {
+  const quickAddContent = fs.readFileSync(path.join(repoDir, "QuickAdd.qml"), "utf8");
+  const designContent = fs.readFileSync(path.join(repoDir, "DESIGN.md"), "utf8");
+
+  // 1. Due date state & presets
+  assert.ok(
+    quickAddContent.includes("property string selectedDueDate:") &&
+      quickAddContent.includes("property bool showDueDateOptions:") &&
+      quickAddContent.includes("property var dueDatePresets: TodoStore.getDueDatePresets()") &&
+      quickAddContent.includes("property int dueDatePresetIndex:"),
+    "QuickAdd must maintain selectedDueDate, showDueDateOptions, dueDatePresets, and dueDatePresetIndex"
+  );
+
+  // 2. Draft retention
+  assert.ok(
+    quickAddContent.includes("property string draftDueDate:") &&
+      quickAddContent.includes("draftDueDate.trim().length > 0") &&
+      quickAddContent.includes("root.draftDueDate = root.selectedDueDate"),
+    "QuickAdd must track and restore draftDueDate across dismissals"
+  );
+
+  // 3. Option toggle button
+  assert.ok(
+    quickAddContent.includes("id: dueDateBtn") &&
+      quickAddContent.includes('iconText: "󰃭"') &&
+      quickAddContent.includes("TodoStore.formatDueDate(root.selectedDueDate)"),
+    "QuickAdd must render dueDateBtn with calendar icon and formatDueDate preview"
+  );
+
+  // 4. Modal date picker instance
+  assert.ok(
+    quickAddContent.includes("Ui.DatePicker {") &&
+      quickAddContent.includes("id: datePicker"),
+    "QuickAdd must embed Ui.DatePicker modal"
+  );
+
+  // 5. Documentation in DESIGN.md
+  assert.ok(
+    designContent.includes("Button 1: **Set Due Date** (`󰃭`)"),
+    "DESIGN.md must document Set Due Date option button in QuickAdd"
   );
 });
 

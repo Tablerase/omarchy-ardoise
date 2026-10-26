@@ -383,7 +383,8 @@ function getNextSection(current, direction) {
  */
 function getNextSubSection(current, hasCodebase) {
   if (current === "header") return "notes";
-  if (current === "notes") return "reminders";
+  if (current === "notes") return "dueDate";
+  if (current === "dueDate") return "reminders";
   if (current === "reminders") return "profiles";
   if (current === "profiles") return hasCodebase ? "codebase" : "tags";
   if (current === "codebase") return "tags";
@@ -400,7 +401,8 @@ function getPrevSubSection(current, hasCodebase) {
   if (current === "tags") return hasCodebase ? "codebase" : "profiles";
   if (current === "codebase") return "profiles";
   if (current === "profiles") return "reminders";
-  if (current === "reminders") return "notes";
+  if (current === "reminders") return "dueDate";
+  if (current === "dueDate") return "notes";
   if (current === "notes") return "header";
   return null;
 }
@@ -414,6 +416,11 @@ function handleEscape(root) {
   if (root.showTaskMenu) {
     if (typeof root.closeTaskMenu === "function") root.closeTaskMenu();
     else root.showTaskMenu = false;
+    return true;
+  }
+  if (root.showDatePickerModal) {
+    if (typeof root.closeDatePickerModal === "function") root.closeDatePickerModal();
+    else root.showDatePickerModal = false;
     return true;
   }
   if (root.showReminderPickerModal) {
@@ -511,6 +518,12 @@ function handleMove(root, dx, dy, TodoStore) {
         if (root.expandedSubSection === "header") {
           root.expandedSubSection = "notes";
         } else if (root.expandedSubSection === "notes") {
+          root.expandedSubSection = "dueDate";
+          root.expandedDueDateIndex = 0;
+          if (typeof root.ensureDueDateVisible === "function") {
+            root.ensureDueDateVisible(0);
+          }
+        } else if (root.expandedSubSection === "dueDate") {
           root.expandedSubSection = "reminders";
           root.expandedReminderIndex = 0;
           if (typeof root.ensureReminderVisible === "function") {
@@ -556,6 +569,11 @@ function handleMove(root, dx, dy, TodoStore) {
             root.ensureReminderVisible(root.expandedReminderIndex);
           }
         } else if (root.expandedSubSection === "reminders") {
+          root.expandedSubSection = "dueDate";
+          if (typeof root.ensureDueDateVisible === "function") {
+            root.ensureDueDateVisible(root.expandedDueDateIndex || 0);
+          }
+        } else if (root.expandedSubSection === "dueDate") {
           root.expandedSubSection = "notes";
         } else if (root.expandedSubSection === "notes") {
           root.expandedSubSection = "header";
@@ -571,8 +589,21 @@ function handleMove(root, dx, dy, TodoStore) {
         }
         return;
       } else if (dx !== 0) {
-        if (root.expandedSubSection === "reminders") {
-          var maxRem = root.reminderPresets.length + 1 + (currentTask.reminder ? 1 : 0);
+        if (root.expandedSubSection === "dueDate") {
+          var maxDue = (root.dueDatePresets ? root.dueDatePresets.length : 4) + 1 + (currentTask.dueDate ? 1 : 0);
+          root.expandedDueDateIndex = Math.max(0, Math.min(maxDue - 1, (root.expandedDueDateIndex || 0) + dx));
+          if (typeof root.ensureDueDateVisible === "function") {
+            root.ensureDueDateVisible(root.expandedDueDateIndex);
+          }
+          return;
+        } else if (root.expandedSubSection === "reminders") {
+          var hasMultiRemsMove = Boolean(currentTask && Array.isArray(currentTask.reminders) && currentTask.reminders.length > 0);
+          var activeRems = hasMultiRemsMove
+            ? currentTask.reminders.length
+            : (currentTask && currentTask.reminder ? 1 : 0);
+          var maxRem = hasMultiRemsMove
+            ? (activeRems + (root.reminderPresets ? root.reminderPresets.length : 0) + 2)
+            : ((root.reminderPresets ? root.reminderPresets.length : 0) + 1 + (currentTask && currentTask.reminder ? 1 : 0));
           root.expandedReminderIndex = Math.max(0, Math.min(maxRem - 1, root.expandedReminderIndex + dx));
           if (typeof root.ensureReminderVisible === "function") {
             root.ensureReminderVisible(root.expandedReminderIndex);
@@ -972,35 +1003,103 @@ function handleActivate(root, TodoStore) {
         if (root.expandedTaskId === task.id && root.expandedSubSection !== "header") {
           if (root.expandedSubSection === "notes") {
             if (typeof root.focusNotesEditor === "function" && root.focusNotesEditor()) return;
+          } else if (root.expandedSubSection === "dueDate") {
+            var isCustomDue = Boolean(task.dueDate && !isPresetReminder(root.dueDatePresets, task.dueDate));
+            var dueLen = root.dueDatePresets ? root.dueDatePresets.length : 0;
+            if (isCustomDue) {
+              if (root.expandedDueDateIndex === 0) {
+                if (typeof root.openCustomDatePicker === "function") root.openCustomDatePicker(task);
+              } else if (root.expandedDueDateIndex >= 1 && root.expandedDueDateIndex <= dueLen) {
+                var dIdx = root.expandedDueDateIndex - 1;
+                var freshDue = root.dueDatePresets[dIdx].value;
+                root.updateTodo(task.id, { dueDate: freshDue });
+              } else {
+                root.updateTodo(task.id, { dueDate: null });
+              }
+            } else {
+              if (root.expandedDueDateIndex < dueLen) {
+                var freshDueVal = root.dueDatePresets[root.expandedDueDateIndex].value;
+                root.updateTodo(task.id, { dueDate: freshDueVal });
+              } else if (root.expandedDueDateIndex === dueLen) {
+                if (typeof root.openCustomDatePicker === "function") root.openCustomDatePicker(task);
+              } else {
+                root.updateTodo(task.id, { dueDate: null });
+              }
+            }
           } else if (root.expandedSubSection === "reminders") {
-            var isCustomSel = Boolean(task.reminder && !isPresetReminder(root.reminderPresets, task.reminder));
+            var hasMultiRemsAct = Boolean(task && Array.isArray(task.reminders) && task.reminders.length > 0);
+            var activeCount = hasMultiRemsAct ? task.reminders.length : (task && task.reminder ? 1 : 0);
             var presetsLen = root.reminderPresets ? root.reminderPresets.length : 0;
-            if (isCustomSel) {
-              if (root.expandedReminderIndex === 0) {
+            var isCustomSel = Boolean(task && task.reminder && !isPresetReminder(root.reminderPresets, task.reminder));
+
+            if (hasMultiRemsAct) {
+              if (root.expandedReminderIndex < activeCount) {
+                var clickedRem = task.reminders[root.expandedReminderIndex];
                 if (typeof root.openCustomReminderPicker === "function") {
-                  root.openCustomReminderPicker(task);
+                  root.openCustomReminderPicker(task, clickedRem ? clickedRem.time : "");
                 }
-              } else if (root.expandedReminderIndex >= 1 && root.expandedReminderIndex <= presetsLen) {
-                var pIdx = root.expandedReminderIndex - 1;
+              } else if (root.expandedReminderIndex >= activeCount && root.expandedReminderIndex < activeCount + presetsLen) {
+                var pIdx = root.expandedReminderIndex - activeCount;
                 var freshRem = (TodoStore && typeof TodoStore.computePresetReminder === "function")
                   ? TodoStore.computePresetReminder(pIdx)
                   : root.reminderPresets[pIdx].value;
-                root.updateTodo(task.id, { reminder: freshRem });
+                if (typeof root.addReminder === "function") {
+                  root.addReminder(task.id, freshRem);
+                } else if (typeof TodoStore.addReminder === "function" && root.store) {
+                  root.store = TodoStore.addReminder(root.store, task.id, freshRem);
+                  if (typeof root.saveStore === "function") root.saveStore(root.store, "Add reminder");
+                } else if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: freshRem });
+                }
+              } else if (root.expandedReminderIndex === activeCount + presetsLen) {
+                if (typeof root.openCustomReminderPicker === "function") {
+                  root.openCustomReminderPicker(task, "");
+                }
               } else {
-                root.updateTodo(task.id, { reminder: null });
+                if (typeof root.clearReminders === "function") {
+                  root.clearReminders(task.id);
+                } else if (typeof TodoStore.clearReminders === "function" && root.store) {
+                  root.store = TodoStore.clearReminders(root.store, task.id);
+                  if (typeof root.saveStore === "function") root.saveStore(root.store, "Clear reminders");
+                } else if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: null });
+                }
+              }
+            } else if (isCustomSel) {
+              if (root.expandedReminderIndex === 0) {
+                if (typeof root.openCustomReminderPicker === "function") {
+                  root.openCustomReminderPicker(task, task.reminder);
+                }
+              } else if (root.expandedReminderIndex >= 1 && root.expandedReminderIndex <= presetsLen) {
+                var pIdxSingle = root.expandedReminderIndex - 1;
+                var freshRemSingle = (TodoStore && typeof TodoStore.computePresetReminder === "function")
+                  ? TodoStore.computePresetReminder(pIdxSingle)
+                  : root.reminderPresets[pIdxSingle].value;
+                if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: freshRemSingle });
+                }
+              } else {
+                if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: null });
+                }
               }
             } else {
               if (root.expandedReminderIndex < presetsLen) {
-                var freshRem = (TodoStore && typeof TodoStore.computePresetReminder === "function")
+                var freshRemNone = (TodoStore && typeof TodoStore.computePresetReminder === "function")
                   ? TodoStore.computePresetReminder(root.expandedReminderIndex)
                   : root.reminderPresets[root.expandedReminderIndex].value;
-                root.updateTodo(task.id, { reminder: freshRem });
+                if (typeof root.addReminder === "function") {
+                  root.addReminder(task.id, freshRemNone);
+                } else if (typeof TodoStore.addReminder === "function" && root.store) {
+                  root.store = TodoStore.addReminder(root.store, task.id, freshRemNone);
+                  if (typeof root.saveStore === "function") root.saveStore(root.store, "Add reminder");
+                } else if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: freshRemNone });
+                }
               } else if (root.expandedReminderIndex === presetsLen) {
                 if (typeof root.openCustomReminderPicker === "function") {
-                  root.openCustomReminderPicker(task);
+                  root.openCustomReminderPicker(task, "");
                 }
-              } else {
-                root.updateTodo(task.id, { reminder: null });
               }
             }
           } else if (root.expandedSubSection === "profiles") {
@@ -1069,35 +1168,103 @@ function handleReturn(root, TodoStore) {
         if (root.expandedTaskId === task.id && root.expandedSubSection !== "header") {
           if (root.expandedSubSection === "notes") {
             if (typeof root.focusNotesEditor === "function" && root.focusNotesEditor()) return;
+          } else if (root.expandedSubSection === "dueDate") {
+            var isCustomDue = Boolean(task.dueDate && !isPresetReminder(root.dueDatePresets, task.dueDate));
+            var dueLen = root.dueDatePresets ? root.dueDatePresets.length : 0;
+            if (isCustomDue) {
+              if (root.expandedDueDateIndex === 0) {
+                if (typeof root.openCustomDatePicker === "function") root.openCustomDatePicker(task);
+              } else if (root.expandedDueDateIndex >= 1 && root.expandedDueDateIndex <= dueLen) {
+                var dIdx = root.expandedDueDateIndex - 1;
+                var freshDue = root.dueDatePresets[dIdx].value;
+                root.updateTodo(task.id, { dueDate: freshDue });
+              } else {
+                root.updateTodo(task.id, { dueDate: null });
+              }
+            } else {
+              if (root.expandedDueDateIndex < dueLen) {
+                var freshDueVal = root.dueDatePresets[root.expandedDueDateIndex].value;
+                root.updateTodo(task.id, { dueDate: freshDueVal });
+              } else if (root.expandedDueDateIndex === dueLen) {
+                if (typeof root.openCustomDatePicker === "function") root.openCustomDatePicker(task);
+              } else {
+                root.updateTodo(task.id, { dueDate: null });
+              }
+            }
           } else if (root.expandedSubSection === "reminders") {
-            var isCustomSelReturn = Boolean(task.reminder && !isPresetReminder(root.reminderPresets, task.reminder));
+            var hasMultiRemsRet = Boolean(task && Array.isArray(task.reminders) && task.reminders.length > 0);
+            var activeCountReturn = hasMultiRemsRet ? task.reminders.length : (task && task.reminder ? 1 : 0);
             var presetsLenReturn = root.reminderPresets ? root.reminderPresets.length : 0;
-            if (isCustomSelReturn) {
-              if (root.expandedReminderIndex === 0) {
+            var isCustomSelReturn = Boolean(task && task.reminder && !isPresetReminder(root.reminderPresets, task.reminder));
+
+            if (hasMultiRemsRet) {
+              if (root.expandedReminderIndex < activeCountReturn) {
+                var clickedRemRet = task.reminders[root.expandedReminderIndex];
                 if (typeof root.openCustomReminderPicker === "function") {
-                  root.openCustomReminderPicker(task);
+                  root.openCustomReminderPicker(task, clickedRemRet ? clickedRemRet.time : "");
                 }
-              } else if (root.expandedReminderIndex >= 1 && root.expandedReminderIndex <= presetsLenReturn) {
-                var pIdxReturn = root.expandedReminderIndex - 1;
+              } else if (root.expandedReminderIndex >= activeCountReturn && root.expandedReminderIndex < activeCountReturn + presetsLenReturn) {
+                var pIdxReturn = root.expandedReminderIndex - activeCountReturn;
                 var freshRemReturnVal = (TodoStore && typeof TodoStore.computePresetReminder === "function")
                   ? TodoStore.computePresetReminder(pIdxReturn)
                   : root.reminderPresets[pIdxReturn].value;
-                root.updateTodo(task.id, { reminder: freshRemReturnVal });
+                if (typeof root.addReminder === "function") {
+                  root.addReminder(task.id, freshRemReturnVal);
+                } else if (typeof TodoStore.addReminder === "function" && root.store) {
+                  root.store = TodoStore.addReminder(root.store, task.id, freshRemReturnVal);
+                  if (typeof root.saveStore === "function") root.saveStore(root.store, "Add reminder");
+                } else if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: freshRemReturnVal });
+                }
+              } else if (root.expandedReminderIndex === activeCountReturn + presetsLenReturn) {
+                if (typeof root.openCustomReminderPicker === "function") {
+                  root.openCustomReminderPicker(task, "");
+                }
               } else {
-                root.updateTodo(task.id, { reminder: null });
+                if (typeof root.clearReminders === "function") {
+                  root.clearReminders(task.id);
+                } else if (typeof TodoStore.clearReminders === "function" && root.store) {
+                  root.store = TodoStore.clearReminders(root.store, task.id);
+                  if (typeof root.saveStore === "function") root.saveStore(root.store, "Clear reminders");
+                } else if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: null });
+                }
+              }
+            } else if (isCustomSelReturn) {
+              if (root.expandedReminderIndex === 0) {
+                if (typeof root.openCustomReminderPicker === "function") {
+                  root.openCustomReminderPicker(task, task.reminder);
+                }
+              } else if (root.expandedReminderIndex >= 1 && root.expandedReminderIndex <= presetsLenReturn) {
+                var pIdxSingleRet = root.expandedReminderIndex - 1;
+                var freshRemSingleRet = (TodoStore && typeof TodoStore.computePresetReminder === "function")
+                  ? TodoStore.computePresetReminder(pIdxSingleRet)
+                  : root.reminderPresets[pIdxSingleRet].value;
+                if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: freshRemSingleRet });
+                }
+              } else {
+                if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: null });
+                }
               }
             } else {
               if (root.expandedReminderIndex < presetsLenReturn) {
-                var freshRemReturn = (TodoStore && typeof TodoStore.computePresetReminder === "function")
+                var freshRemNoneRet = (TodoStore && typeof TodoStore.computePresetReminder === "function")
                   ? TodoStore.computePresetReminder(root.expandedReminderIndex)
                   : root.reminderPresets[root.expandedReminderIndex].value;
-                root.updateTodo(task.id, { reminder: freshRemReturn });
+                if (typeof root.addReminder === "function") {
+                  root.addReminder(task.id, freshRemNoneRet);
+                } else if (typeof TodoStore.addReminder === "function" && root.store) {
+                  root.store = TodoStore.addReminder(root.store, task.id, freshRemNoneRet);
+                  if (typeof root.saveStore === "function") root.saveStore(root.store, "Add reminder");
+                } else if (typeof root.updateTodo === "function") {
+                  root.updateTodo(task.id, { reminder: freshRemNoneRet });
+                }
               } else if (root.expandedReminderIndex === presetsLenReturn) {
                 if (typeof root.openCustomReminderPicker === "function") {
-                  root.openCustomReminderPicker(task);
+                  root.openCustomReminderPicker(task, "");
                 }
-              } else {
-                root.updateTodo(task.id, { reminder: null });
               }
             }
           } else if (root.expandedSubSection === "profiles") {
@@ -1144,8 +1311,9 @@ function handleReturn(root, TodoStore) {
 /**
  * Handles task deletion via x or Delete key.
  * @param {any} root PanelContent root QML object
+ * @param {any} [TodoStore] TodoStore module
  */
-function handleDelete(root) {
+function handleDelete(root, TodoStore) {
   // PanelKeyCatcher routes x/X here before handleTextKey, so a menu-open x
   // must run the menu's delete item rather than acting blindly.
   if (root.showTaskMenu) {
@@ -1163,6 +1331,29 @@ function handleDelete(root) {
           if (root.expandedTagIndex >= curTask.tags.length - 1) {
             root.expandedTagIndex = Math.max(-1, curTask.tags.length - 2);
           }
+        }
+        return;
+      }
+    }
+  }
+  if (root.focusSection === "tasks" && root.expandedTaskId && root.expandedSubSection === "reminders") {
+    if (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0) {
+      var remTask = root.filteredTodos[root.cursorIndex];
+      var rems = (remTask && Array.isArray(remTask.reminders) && remTask.reminders.length > 0)
+        ? remTask.reminders
+        : (remTask && remTask.reminder ? [{ id: "rem_" + remTask.id + "_0", time: remTask.reminder }] : []);
+      if (root.expandedReminderIndex >= 0 && root.expandedReminderIndex < rems.length) {
+        var targetRemId = rems[root.expandedReminderIndex].id;
+        if (typeof root.removeReminder === "function") {
+          root.removeReminder(remTask.id, targetRemId);
+        } else if (TodoStore && typeof TodoStore.removeReminder === "function" && root.store) {
+          root.store = TodoStore.removeReminder(root.store, remTask.id, targetRemId);
+          if (typeof root.saveStore === "function") root.saveStore(root.store, "Remove reminder");
+        } else if (typeof root.updateTodo === "function") {
+          root.updateTodo(remTask.id, { reminder: null });
+        }
+        if (root.expandedReminderIndex >= rems.length - 1) {
+          root.expandedReminderIndex = Math.max(0, rems.length - 2);
         }
         return;
       }

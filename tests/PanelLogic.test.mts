@@ -99,7 +99,8 @@ test("getNextSection: handles forward and backward focus transitions", () => {
 test("getNextSubSection & getPrevSubSection: navigates expanded task drawer hierarchy", () => {
   // Forward without codebase
   assert.equal(getNextSubSection("header", false), "notes");
-  assert.equal(getNextSubSection("notes", false), "reminders");
+  assert.equal(getNextSubSection("notes", false), "dueDate");
+  assert.equal(getNextSubSection("dueDate", false), "reminders");
   assert.equal(getNextSubSection("reminders", false), "profiles");
   assert.equal(getNextSubSection("profiles", false), "tags");
   assert.equal(getNextSubSection("tags", false), null);
@@ -112,12 +113,15 @@ test("getNextSubSection & getPrevSubSection: navigates expanded task drawer hier
   // Backward without codebase
   assert.equal(getPrevSubSection("tags", false), "profiles");
   assert.equal(getPrevSubSection("profiles", false), "reminders");
+  assert.equal(getPrevSubSection("reminders", false), "dueDate");
+  assert.equal(getPrevSubSection("dueDate", false), "notes");
 
   // Backward with codebase
   assert.equal(getPrevSubSection("tags", true), "codebase");
   assert.equal(getPrevSubSection("codebase", true), "profiles");
   assert.equal(getPrevSubSection("profiles", true), "reminders");
-  assert.equal(getPrevSubSection("reminders"), "notes");
+  assert.equal(getPrevSubSection("reminders"), "dueDate");
+  assert.equal(getPrevSubSection("dueDate"), "notes");
   assert.equal(getPrevSubSection("notes"), "header");
   assert.equal(getPrevSubSection("header"), null);
 });
@@ -186,6 +190,7 @@ test("handleMove: 2D navigation across tasks, sub-sections, and sections", () =>
   );
 
   let reminderVisibleIndex = -1;
+  let dueDateVisibleIndex = -1;
   let cycleFilterCallCount = 0;
 
   const mockRoot: any = {
@@ -198,14 +203,17 @@ test("handleMove: 2D navigation across tasks, sub-sections, and sections", () =>
     expandedTaskId: -1,
     expandedViaKeyboard: false,
     expandedSubSection: "header",
+    expandedDueDateIndex: 0,
     expandedReminderIndex: 0,
     expandedProfileIndex: 0,
+    dueDatePresets: TodoStore.getDueDatePresets(),
     reminderPresets: TodoStore.getReminderPresets(),
     footerButtonIndex: 0,
     focusInputField: () => { inputFocused = true; },
     releaseFocus: () => { releaseFocused = true; },
     ensureTaskVisible: (idx: number) => { visibleTaskIndex = idx; },
     ensureReassignProfileVisible: (idx: number) => { reassignVisibleIndex = idx; },
+    ensureDueDateVisible: (idx: number) => { dueDateVisibleIndex = idx; },
     ensureReminderVisible: (idx: number) => { reminderVisibleIndex = idx; },
     cycleProfileFilter: () => { cycleFilterCallCount++; }
   };
@@ -243,6 +251,17 @@ test("handleMove: 2D navigation across tasks, sub-sections, and sections", () =>
   handleMove(mockRoot, 1, 0, TodoStore);
   handleMove(mockRoot, -1, 0, TodoStore);
   assert.equal(cycleFilterCallCount, 0, "dx on notes should not cycle profile filter");
+
+  // Down -> dueDate (scrolls to index 0)
+  handleMove(mockRoot, 0, 1, TodoStore);
+  assert.equal(mockRoot.expandedSubSection, "dueDate");
+  assert.equal(mockRoot.expandedDueDateIndex, 0);
+  assert.equal(dueDateVisibleIndex, 0);
+
+  // Lateral motion on dueDate scrolls chips
+  handleMove(mockRoot, 1, 0, TodoStore);
+  assert.equal(mockRoot.expandedDueDateIndex, 1);
+  assert.equal(dueDateVisibleIndex, 1);
 
   // Down -> reminders (scrolls to index 0)
   handleMove(mockRoot, 0, 1, TodoStore);
@@ -286,6 +305,12 @@ test("handleMove: 2D navigation across tasks, sub-sections, and sections", () =>
   handleMove(mockRoot, 0, -1, TodoStore);
   assert.equal(mockRoot.expandedSubSection, "reminders");
   assert.equal(reminderVisibleIndex, 1);
+
+  // Up -> dueDate (ensures current due date visible)
+  dueDateVisibleIndex = -1;
+  handleMove(mockRoot, 0, -1, TodoStore);
+  assert.equal(mockRoot.expandedSubSection, "dueDate");
+  assert.equal(dueDateVisibleIndex, 1);
 
   // Up -> notes
   handleMove(mockRoot, 0, -1, TodoStore);
@@ -578,6 +603,66 @@ test("handleActivate: when active custom reminder is set, index 5 clears reminde
   handleActivate(mockRoot, TodoStore);
   assert.equal(updatedTodoId, 42);
   assert.deepEqual(updatedFields, { reminder: null }, "activating index 5 must clear reminder");
+});
+
+test("multiple reminders: handleMove, handleActivate, and handleDelete in drawer", () => {
+  let store = TodoStore.createInitialStore();
+  store = TodoStore.addTodo(store, "Multi Rem Task", "Notes", "personal");
+  const taskId = store.todos[0].id;
+  store = TodoStore.addReminder(store, taskId, "2026-10-24T09:00:00.000Z");
+  store = TodoStore.addReminder(store, taskId, "2026-10-25T14:00:00.000Z");
+
+  const task = store.todos[0];
+  assert.equal(task.reminders.length, 2);
+
+  let openedPicker = false;
+  let savedMsg: string | null = null;
+  const mockRoot: any = {
+    store: store,
+    filteredTodos: [task],
+    cursorIndex: 0,
+    cursorActive: true,
+    focusSection: "tasks",
+    expandedTaskId: taskId,
+    expandedSubSection: "reminders",
+    expandedReminderIndex: 0,
+    reminderPresets: TodoStore.getReminderPresets(),
+    openCustomReminderPicker: () => {
+      openedPicker = true;
+    },
+    saveStore: (s: any, msg: string) => {
+      savedMsg = msg;
+      mockRoot.store = s;
+    },
+    updateTodo: () => {}
+  };
+
+  // 1. Activating index 0 (first active reminder) opens picker
+  handleActivate(mockRoot, TodoStore);
+  assert.equal(openedPicker, true);
+
+  // 2. Activating preset at index 2 (+30m, 2 active reminders + preset 0) adds a third reminder
+  mockRoot.expandedReminderIndex = 2; // preset 0
+  handleActivate(mockRoot, TodoStore);
+  const updatedTask = mockRoot.store.todos[0];
+  assert.equal(updatedTask.reminders.length, 3);
+  assert.equal(savedMsg, "Add reminder");
+
+  // 3. Deleting active reminder at index 0 via handleDelete removes first reminder
+  mockRoot.filteredTodos = [mockRoot.store.todos[0]];
+  mockRoot.expandedReminderIndex = 0;
+  handleDelete(mockRoot, TodoStore);
+  const afterDeleteTask = mockRoot.store.todos[0];
+  assert.equal(afterDeleteTask.reminders.length, 2);
+  assert.equal(savedMsg, "Remove reminder");
+
+  // 4. Activating Clear All at index (2 active + 4 presets + 1 custom = 7)
+  mockRoot.filteredTodos = [mockRoot.store.todos[0]];
+  mockRoot.expandedReminderIndex = 7;
+  handleActivate(mockRoot, TodoStore);
+  const afterClearTask = mockRoot.store.todos[0];
+  assert.equal(afterClearTask.reminders.length, 0);
+  assert.equal(savedMsg, "Clear reminders");
 });
 
 test("handleEscape: closes showReminderPickerModal when open", () => {
