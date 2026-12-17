@@ -13,8 +13,8 @@ Rectangle {
   property color barForeground: root.bar ? root.bar.foreground : Color.foreground
   readonly property color secondaryText: TodoStore.getReadableSecondary(root.color, Color.muted, root.barForeground)
   property string detectedShortcut: detectedPanelShortcut
-  property string detectedPanelShortcut: "SUPER + ALT + T"
-  property string detectedQuickAddShortcut: "SUPER + SHIFT + T"
+  property string detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+  property string detectedQuickAddShortcut: "SUPER + ALT + T"
 
   signal closeRequested()
 

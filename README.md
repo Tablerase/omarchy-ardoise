@@ -270,15 +270,15 @@ and opens the file for you. The indicator tells you where you stand:
 **Omarchy Quattro (Lua)**: add to `~/.config/hypr/bindings.lua`:
 
 ```lua
-o.bind("SUPER + ALT + T", "Ardoise Panel", "omarchy-shell tablerase.ardoise toggle")
-o.bind("SUPER + SHIFT + T", "Ardoise Quick Add", "omarchy-shell shell toggle tablerase.ardoise '{}'")
+o.bind("SUPER + ALT + T", "Ardoise Quick Add", { panel = "tablerase.ardoise" })
+o.bind("SUPER + SHIFT + ALT + T", "Ardoise Panel", "omarchy-shell tablerase.ardoise toggle")
 ```
 
 **Classic Omarchy (Conf)**: add to `~/.config/hypr/bindings.conf`:
 
 ```ini
-bindd = SUPER ALT, T, Ardoise Panel, exec, omarchy-shell tablerase.ardoise toggle
-bindd = SUPER SHIFT, T, Ardoise Quick Add, exec, omarchy-shell shell toggle tablerase.ardoise "{}"
+bindd = SUPER ALT, T, Ardoise Quick Add, exec, omarchy-shell shell toggle tablerase.ardoise "{}"
+bindd = SUPER SHIFT ALT, T, Ardoise Panel, exec, omarchy-shell tablerase.ardoise toggle
 ```
 
 Then `hyprctl reload`.

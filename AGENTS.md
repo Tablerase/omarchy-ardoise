@@ -55,8 +55,8 @@ Tests are split by what they need, so CI can run the maximum that works in a bar
 | Static QML | `tests/qml-static.test.mts`: "Static QML Analysis", "IPC Contract" | repo files only | ✅ |
 | QML runtime, no compositor | `tests/qml-core.test.mts`: "Quickshell Core (no compositor)" | quickshell + omarchy `shell/Commons`,`shell/Ui` | ✅ |
 | Theme watch | `tests/qml-theme.test.mts`: "ArdoiseIcon: warning color …" | quickshell + `shell/Commons` | ✅ |
-| QML runtime, windowed | `tests/qml-windowed.test.mts`: "Quickshell Headless Lifecycle [local-only]" | wlr-layer-shell compositor | ❌ |
-| Live shell | `tests/qml-live-shell.test.mts`: "Live Shell IPC [local-only]" | running `omarchy-shell` | ❌ |
+| QML runtime, windowed | `tests/qml-windowed.test.mts`: "Quickshell Headless Lifecycle [local-only]" | headless wlroots compositor (`sway`/`labwc`) or `WINDOWED_LIVE=1` | ❌ |
+| Live shell | `tests/qml-live-shell.test.mts`: "Live Shell IPC [local-only]" | running `omarchy-shell` + opt-in `LIVE_SHELL=1` (`npm run test:live`) | ❌ |
 
 **Local-only is a hard requirement, not an oversight.** `QuickAdd.qml` is a `WlrLayer.Overlay`; with `QT_QPA_PLATFORM=offscreen` Quickshell reports `No PanelWindow backend loaded` and the config never loads. The window-free core test covers the other three top-level components plus the whole `ui/` library and asserts real resolved state (`rung=overdue count=2 role=warning` against a seeded store), so the CI ceiling is a coverage decision, not a technical limit we hit.
 

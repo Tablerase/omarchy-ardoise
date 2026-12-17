@@ -225,7 +225,7 @@ Fullscreen overlay (`WlrLayer.Overlay`) with keyboard exclusivity. Centered card
 
 ### B. Main Panel (`PanelContent.qml` & `Panel.qml`)
 
-Attached dropdown panel (`WlrLayer.Top`) launched from bar widget click, desktop shortcut (`SUPER + ALT + T` / dynamic detection), or `omarchy-shell tablerase.ardoise toggle`.
+Attached dropdown panel (`WlrLayer.Top`) launched from bar widget click, desktop shortcut (`SUPER + SHIFT + ALT + T` / dynamic detection), or `omarchy-shell tablerase.ardoise toggle`.
 
 #### Visual Hierarchy (Top to Bottom)
 1. **Header Item**:
@@ -439,8 +439,8 @@ Quickshell taskbar widget placed in the status bar.
 
 | Context | Key | Action |
 | :--- | :--- | :--- |
-| **Global Desktop** | `SUPER + ALT + T` (or custom hyprland bind) | Toggle Main Panel (`omarchy-shell tablerase.ardoise toggle`) |
-| **Global Desktop** | `SUPER + SHIFT + T` (or custom hyprland bind) | Summon Quick Add Modal (`omarchy-shell shell toggle tablerase.ardoise '{}'`) |
+| **Global Desktop** | `SUPER + ALT + T` (or custom hyprland bind) | Summon Quick Add Modal (`{ panel = "tablerase.ardoise" }` / `omarchy-shell shell toggle tablerase.ardoise '{}'`) |
+| **Global Desktop** | `SUPER + SHIFT + ALT + T` (or custom hyprland bind) | Toggle Main Panel (`omarchy-shell tablerase.ardoise toggle`) |
 | **Panel** | `j` / `↓` | Move cursor down (tasks, drawer sub-sections, footer, input) |
 | **Panel** | `k` / `↑` | Move cursor up (drawer sub-sections, tasks; at task 0, transitions to `input`) |
 | **Panel** | `Tab` / `Shift+Tab` | Advance / reverse major sections and expanded task sub-sections |
@@ -961,8 +961,8 @@ On fresh installation (when initializing `todos.json` via `BarWidget.qml` or `To
 2. **`󰄬 Press Space to complete this task (not Enter!)`**: Reinforces the fundamental key separation invariant (<kbd>Space</kbd> for toggle, <kbd>Enter</kbd> for drawer expansion).
 3. **`󰭤 Press h / l (or ← / →) to switch between profiles`**: Teaches instant profile switching without touching the mouse (with bracket motions <kbd>[</kbd> / <kbd>]</kbd> supported as aliases; <kbd>/</kbd> is reserved for search).
 4. **`󰅂 Press Enter to open notes & explore reminders`**: Teaches hierarchical drawer expansion, markdown notes editing, and preset reminder scheduling.
-5. **`󰌌 Set up global shortcuts for Panel & QuickAdd (expand for setup)`**: Guides configuring `SUPER + ALT + T` and `SUPER + SHIFT + T` in `~/.config/hypr/bindings.lua` or copying bindings directly from the header shortcut button (`󰌌`).
-6. **`󰐕 Press Shift+A (or Super+Shift+T) to open Quick Add modal`**: Teaches summoning the Quick Add modal directly from the panel using <kbd>Shift+A</kbd> (<kbd>A</kbd>) or the global shortcut.
+5. **`󰌌 Set up global shortcuts for Panel & QuickAdd (expand for setup)`**: Guides configuring `SUPER + ALT + T` (Quick Add, `{ panel = "tablerase.ardoise" }`) and `SUPER + SHIFT + ALT + T` (Panel Toggle) in `~/.config/hypr/bindings.lua` or copying bindings directly from the header shortcut button (`󰌌`).
+6. **`󰐕 Press Shift+A (or Super+Alt+T) to open Quick Add modal`**: Teaches summoning the Quick Add modal directly from the panel using <kbd>Shift+A</kbd> (<kbd>A</kbd>) or the global shortcut.
 7. **`󰋖 Press ? to view all keybindings & Lua overrides`**: Teaches opening the keybinding directory modal and configuring `~/.config/omarchy/tablerase.ardoise/bindings.lua`.
 8. **`󰅙 Hold x to permanently delete this tutorial task`**: Teaches hold-to-delete safety on tasks.
 

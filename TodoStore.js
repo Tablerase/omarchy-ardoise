@@ -237,7 +237,7 @@ function getTutorialTasks(baseTime) {
     {
       id: t0 + 4,
       title: "󰌌 Set up global shortcuts for Panel & QuickAdd (expand for setup)",
-      description: "Summon Ardoise from anywhere in Hyprland!\n\nAdd to ~/.config/hypr/bindings.lua (or click 󰌌 in header to copy & open):\no.bind(\"SUPER + ALT + T\", \"Ardoise Panel\", \"omarchy-shell tablerase.ardoise toggle\")\no.bind(\"SUPER + SHIFT + T\", \"Ardoise Quick Add\", \"omarchy-shell shell toggle tablerase.ardoise '{}'\")",
+      description: "Summon Ardoise from anywhere in Hyprland!\n\nAdd to ~/.config/hypr/bindings.lua (or click 󰌌 in header to copy & open):\no.bind(\"SUPER + ALT + T\", \"Ardoise Quick Add\", { panel = \"tablerase.ardoise\" })\no.bind(\"SUPER + SHIFT + ALT + T\", \"Ardoise Panel\", \"omarchy-shell tablerase.ardoise toggle\")",
       profile: "personal",
       done: false,
       isTutorial: true,
@@ -252,7 +252,7 @@ function getTutorialTasks(baseTime) {
     },
     {
       id: t0 + 3,
-      title: "󰐕 Press Shift+A (or Super+Shift+T) to open Quick Add modal",
+      title: "󰐕 Press Shift+A (or Super+Alt+T) to open Quick Add modal",
       description: "Quick Add is Ardoise's premier task entry surface! Press Shift+A (capital A) to open it from the panel (lowercase 'a' or 'i' focuses the in-panel input field). Try adding a task title, typing a #profile or #tag to route it, or toggling a note/reminder before pressing Enter to submit.",
       profile: "personal",
       done: false,

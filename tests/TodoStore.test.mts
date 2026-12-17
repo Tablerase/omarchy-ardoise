@@ -2677,7 +2677,10 @@ test("onboarding tutorial & release highlights: task catalog and keyboard invari
   assert.ok(titles[3].includes("Enter to open notes"), "Task 4 teaches Enter for drawer");
   assert.ok(titles[4].includes("global shortcuts"), "Task 5 teaches global shortcuts");
   assert.ok(tasks[4].description.includes("bindings.lua"), "Task 5 description must specify ~/.config/hypr/bindings.lua");
-  assert.ok(titles[5].includes("Press Shift+A (or Super+Shift+T)"), "Task 6 teaches Quick Add modal with Shift+A");
+  assert.ok(tasks[4].description.includes('{ panel = "tablerase.ardoise" }'), "Task 5 description must use Omarchy panel binding for Quick Add");
+  assert.ok(tasks[4].description.includes("SUPER + ALT + T"), "Task 5 description must include SUPER + ALT + T");
+  assert.ok(tasks[4].description.includes("SUPER + SHIFT + ALT + T"), "Task 5 description must include SUPER + SHIFT + ALT + T");
+  assert.ok(titles[5].includes("Press Shift+A (or Super+Alt+T)"), "Task 6 teaches Quick Add modal with Shift+A and Super+Alt+T");
   assert.ok(titles[6].includes("Press ?"), "Task 7 teaches Help cheat sheet");
   assert.ok(titles[7].includes("Hold x"), "Task 8 teaches hold to delete");
 

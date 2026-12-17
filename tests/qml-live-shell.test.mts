@@ -13,6 +13,11 @@ test("Live Shell IPC [local-only]: Omarchy shell responds to summon, hide, and t
     return;
   }
 
+  if (process.env.LIVE_SHELL !== "1") {
+    t.skip("opt-in live desktop test: run with LIVE_SHELL=1 (or npm run test:live) to avoid popping open your running omarchy-shell");
+    return;
+  }
+
   // Check if omarchy-shell is installed
   if (!findOnPath("omarchy-shell")) {
     t.skip("omarchy-shell binary not found; skipping live shell IPC test");

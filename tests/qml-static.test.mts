@@ -1739,6 +1739,14 @@ test("Keybindings setup clipboard formatting: expands newlines without literal \
   assert.ok(!luaOutput.includes("\\n"), "Lua keybindings output must not contain literal \\n string");
   assert.strictEqual(luaOutput.trim().split("\n").length, 2, "Lua output must have 2 lines");
   assert.ok(luaOutput.includes("o.bind"), "Lua output contains o.bind");
+  assert.ok(
+    luaOutput.includes('o.bind("SUPER + ALT + T", "Ardoise Quick Add", { panel = "tablerase.ardoise" })'),
+    "Lua Quick Add binding must use SUPER + ALT + T with Omarchy panel helper"
+  );
+  assert.ok(
+    luaOutput.includes('o.bind("SUPER + SHIFT + ALT + T", "Ardoise Panel Toggle", "omarchy-shell tablerase.ardoise toggle")'),
+    "Lua Panel Toggle binding must use SUPER + SHIFT + ALT + T"
+  );
 
   // Test Conf branch
   const confScript = snippetEvalBase.replace('[ -f "$HOME/.config/hypr/bindings.lua" ]', '[ 1 -eq 0 ]');
@@ -1746,6 +1754,14 @@ test("Keybindings setup clipboard formatting: expands newlines without literal \
   assert.ok(!confOutput.includes("\\n"), "Conf keybindings output must not contain literal \\n string");
   assert.strictEqual(confOutput.trim().split("\n").length, 2, "Conf output must have 2 lines");
   assert.ok(confOutput.includes("bindd = "), "Conf output contains bindd =");
+  assert.ok(
+    confOutput.includes('bindd = SUPER ALT, T, Ardoise Quick Add, exec, omarchy-shell shell toggle tablerase.ardoise "{}"'),
+    "Conf Quick Add binding must use SUPER ALT, T"
+  );
+  assert.ok(
+    confOutput.includes("bindd = SUPER SHIFT ALT, T, Ardoise Panel Toggle, exec, omarchy-shell tablerase.ardoise toggle"),
+    "Conf Panel Toggle binding must use SUPER SHIFT ALT, T"
+  );
 });
 
 test("Task notes edit & Escape navigation invariants: preserves task position and returns focus cleanly", () => {

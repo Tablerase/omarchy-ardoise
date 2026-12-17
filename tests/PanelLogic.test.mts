@@ -63,8 +63,8 @@ test("buildCodebaseCommand: expands tilde and builds launch command", () => {
 test("getKeybindingsList & filterKeybindings: lists and filters shortcuts", () => {
   const defaultList = getKeybindingsList();
   assert.ok(defaultList.length >= 15, "contains full list of shortcuts");
-  assert.ok(defaultList.some((item: any) => item.key === "SUPER + ALT + T" && item.desc.includes("toggle Ardoise panel")), "includes default panel toggle shortcut");
-  assert.ok(defaultList.some((item: any) => item.key === "SUPER + SHIFT + T" && item.desc.includes("Quick Add")), "includes default quick add shortcut");
+  assert.ok(defaultList.some((item: any) => item.key === "SUPER + SHIFT + ALT + T" && item.desc.includes("toggle Ardoise panel")), "includes default panel toggle shortcut");
+  assert.ok(defaultList.some((item: any) => item.key === "SUPER + ALT + T" && item.desc.includes("Quick Add")), "includes default quick add shortcut");
   assert.ok(defaultList.some((item: any) => item.key === "r / F2" && item.desc.includes("Edit title")), "includes r / F2 title edit shortcut");
 
   const customList = getKeybindingsList("SUPER + T");

@@ -16,8 +16,8 @@ Panel {
   property var barWidget: null
 
   property string detectedShortcut: detectedPanelShortcut
-  property string detectedPanelShortcut: "SUPER + ALT + T"
-  property string detectedQuickAddShortcut: "SUPER + SHIFT + T"
+  property string detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+  property string detectedQuickAddShortcut: "SUPER + ALT + T"
 
   property bool panelShortcutRegistered: false
   property bool quickAddShortcutRegistered: false
@@ -40,8 +40,8 @@ Panel {
   function parseBinds(rawText) {
     var panelFound = false
     var quickAddFound = false
-    var panelKey = "SUPER + ALT + T"
-    var quickAddKey = "SUPER + SHIFT + T"
+    var panelKey = "SUPER + SHIFT + ALT + T"
+    var quickAddKey = "SUPER + ALT + T"
 
     try {
       var list = JSON.parse(rawText)
@@ -80,8 +80,8 @@ Panel {
     } catch (e) {
       panelFound = false
       quickAddFound = false
-      panelKey = "SUPER + ALT + T"
-      quickAddKey = "SUPER + SHIFT + T"
+      panelKey = "SUPER + SHIFT + ALT + T"
+      quickAddKey = "SUPER + ALT + T"
     }
 
     root.detectedPanelShortcut = panelKey
@@ -102,9 +102,9 @@ Panel {
     }
     onExited: function(exitCode) {
       if (exitCode !== 0 && !root.shortcutRegistered) {
-        root.detectedPanelShortcut = "SUPER + ALT + T"
-        root.detectedQuickAddShortcut = "SUPER + SHIFT + T"
-        root.detectedShortcut = "SUPER + ALT + T"
+        root.detectedPanelShortcut = "SUPER + SHIFT + ALT + T"
+        root.detectedQuickAddShortcut = "SUPER + ALT + T"
+        root.detectedShortcut = "SUPER + SHIFT + ALT + T"
         root.panelShortcutRegistered = false
         root.quickAddShortcutRegistered = false
         root.shortcutRegistered = false
@@ -118,7 +118,7 @@ Panel {
     command: [
       "bash",
       "-c",
-      "if [ -f \"$HOME/.config/hypr/bindings.lua\" ]; then FILE=\"$HOME/.config/hypr/bindings.lua\"; SNIPPET=$(printf \"o.bind(\\\"SUPER + ALT + T\\\", \\\"Ardoise Panel Toggle\\\", \\\"omarchy-shell tablerase.ardoise toggle\\\")\no.bind(\\\"SUPER + SHIFT + T\\\", \\\"Ardoise Quick Add\\\", \\\"omarchy-shell shell toggle tablerase.ardoise '{}'\\\")\"); else FILE=\"$HOME/.config/hypr/bindings.conf\"; SNIPPET=$(printf \"bindd = SUPER ALT, T, Ardoise Panel Toggle, exec, omarchy-shell tablerase.ardoise toggle\nbindd = SUPER SHIFT, T, Ardoise Quick Add, exec, omarchy-shell shell toggle tablerase.ardoise \\\"{}\\\"\"); fi; printf '%s\n' \"$SNIPPET\" | wl-copy && notify-send -a 'Ardoise' 'Keybindings Copied & Config Opened' \"Paste into $(basename \\\"$FILE\\\") and run hyprctl reload\" && omarchy-launch-editor \"$FILE\""
+      "if [ -f \"$HOME/.config/hypr/bindings.lua\" ]; then FILE=\"$HOME/.config/hypr/bindings.lua\"; SNIPPET=$(printf \"o.bind(\\\"SUPER + ALT + T\\\", \\\"Ardoise Quick Add\\\", { panel = \\\"tablerase.ardoise\\\" })\no.bind(\\\"SUPER + SHIFT + ALT + T\\\", \\\"Ardoise Panel Toggle\\\", \\\"omarchy-shell tablerase.ardoise toggle\\\")\"); else FILE=\"$HOME/.config/hypr/bindings.conf\"; SNIPPET=$(printf \"bindd = SUPER ALT, T, Ardoise Quick Add, exec, omarchy-shell shell toggle tablerase.ardoise \\\"{}\\\"\nbindd = SUPER SHIFT ALT, T, Ardoise Panel Toggle, exec, omarchy-shell tablerase.ardoise toggle\"); fi; printf '%s\n' \"$SNIPPET\" | wl-copy && notify-send -a 'Ardoise' 'Keybindings Copied & Config Opened' \"Paste into $(basename \\\"$FILE\\\") and run hyprctl reload\" && omarchy-launch-editor \"$FILE\""
     ]
     onExited: function(exitCode) {
       checkShortcutProc.running = true

@@ -279,8 +279,8 @@ ShellRoot {
                         shortcutRegistered: true
                         panelShortcutRegistered: true
                         quickAddShortcutRegistered: true
-                        detectedPanelShortcut: "SUPER + ALT + T"
-                        detectedQuickAddShortcut: "SUPER + SHIFT + T"
+                        detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+                        detectedQuickAddShortcut: "SUPER + ALT + T"
                         expandedTaskId: 1
                         store: root.sampleStore
                     }
@@ -712,8 +712,8 @@ ShellRoot {
                 isOpen: true
                 hasNewRelease: true
                 releaseNotesCollapsed: false
-                detectedPanelShortcut: "SUPER + ALT + T"
-                detectedQuickAddShortcut: "SUPER + SHIFT + T"
+                detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+                detectedQuickAddShortcut: "SUPER + ALT + T"
                 activeBindings: Logic.resolveBindings({})
             }
         }
@@ -745,8 +745,8 @@ ShellRoot {
                 shortcutRegistered: true
                 panelShortcutRegistered: true
                 quickAddShortcutRegistered: true
-                detectedPanelShortcut: "SUPER + ALT + T"
-                detectedQuickAddShortcut: "SUPER + SHIFT + T"
+                detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+                detectedQuickAddShortcut: "SUPER + ALT + T"
                 expandedTaskId: 1
                 store: root.sampleStore
                 showTaskMenu: true
@@ -786,8 +786,8 @@ ShellRoot {
                 shortcutRegistered: true
                 panelShortcutRegistered: true
                 quickAddShortcutRegistered: true
-                detectedPanelShortcut: "SUPER + ALT + T"
-                detectedQuickAddShortcut: "SUPER + SHIFT + T"
+                detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+                detectedQuickAddShortcut: "SUPER + ALT + T"
                 focusSection: "tasks"
                 cursorIndex: 0
                 cursorActive: true

@@ -70,8 +70,8 @@ Item {
   property bool addingProfile: false
   property string shortcutState: "active"
   property string detectedShortcut: root.detectedPanelShortcut
-  property string detectedPanelShortcut: "SUPER + ALT + T"
-  property string detectedQuickAddShortcut: "SUPER + SHIFT + T"
+  property string detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+  property string detectedQuickAddShortcut: "SUPER + ALT + T"
   property bool panelShortcutRegistered: false
   property bool quickAddShortcutRegistered: false
   property bool shortcutRegistered: false

@@ -1,23 +1,42 @@
-import test from "node:test";
+import test, { before, after } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { findOnPath, repoDir } from "./helpers/qml-test-utils.mts";
+import { acquireWaylandSession, type WaylandTestSession } from "./helpers/headless-wayland.mts";
+
+let waylandSession: WaylandTestSession | null = null;
+let waylandSkipReason: string | null = null;
+
+before(async () => {
+  const res = await acquireWaylandSession();
+  waylandSession = res.session;
+  waylandSkipReason = res.skipReason;
+});
+
+after(() => {
+  waylandSession?.cleanup();
+  waylandSession = null;
+});
+
+function buildQuickshellEnv(extra: Record<string, string | undefined>): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...(waylandSession?.env || {}), ...extra };
+  for (const key of Object.keys(env)) {
+    if (env[key] === undefined) delete env[key];
+  }
+  return env;
+}
 
 test("Quickshell Headless Lifecycle [local-only]: QuickAdd, PanelContent, BarWidget, and Service instantiate and toggle without errors", (t) => {
   // LOCAL-ONLY BY DESIGN. QuickAdd.qml is a WlrLayer.Overlay, so mounting it
   // requires a wlr-layer-shell compositor; `offscreen` has no PanelWindow
-  // backend and the config fails to load. CI therefore covers the window-free
-  // components via the "Quickshell Core (no compositor)" test above, and this
-  // test adds the windowed lifecycle on a real desktop session.
-  if (process.env.CI) {
-    t.skip("local-only: QuickAdd needs a wlr-layer-shell compositor; CI covers the core harness instead");
-    return;
-  }
-  if (!process.env.WAYLAND_DISPLAY) {
-    t.skip("local-only: no Wayland display, so a WlrLayer.Overlay cannot be mounted");
+  // backend and the config fails to load. Runs inside an isolated headless
+  // wlroots compositor (sway/labwc) when available so it never pops up windows
+  // or steals focus on the live desktop.
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
     return;
   }
 
@@ -777,13 +796,10 @@ ShellRoot {
     const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
       encoding: "utf8",
       timeout: 6000,
-      env: {
-        ...process.env,
+      env: buildQuickshellEnv({
         HOME: tmpDir,
-        ARDOISE_DATA_DIR: testConfigDir,
-        // If Wayland is not active, let Quickshell use minimal platform
-        QT_QPA_PLATFORM: process.env.WAYLAND_DISPLAY ? undefined : "offscreen"
-      }
+        ARDOISE_DATA_DIR: testConfigDir
+      })
     });
 
     const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
@@ -801,8 +817,8 @@ ShellRoot {
       "Quickshell output reported property binding loop:\n" + output
     );
 
-    // If Wayland display is present, full interactive lifecycle should have exited 0
-    if (process.env.WAYLAND_DISPLAY) {
+    // Full interactive lifecycle should have exited 0
+    if (waylandSession) {
       assert.equal(
         qsResult.status,
         0,
@@ -839,12 +855,8 @@ test("Quickshell Drawer Fit [local-only]: an expanded long title stays fully vis
   // fitted from PanelContent.implicitHeight, and a PanelKeyCatcher wrapping
   // PanelContent - then expands a long-title task through the real
   // cursor + handleReturn() path a keypress takes.
-  if (process.env.CI) {
-    t.skip("local-only: needs a wlr-layer-shell compositor to mount KeyboardPanel");
-    return;
-  }
-  if (!process.env.WAYLAND_DISPLAY) {
-    t.skip("local-only: no Wayland display, so KeyboardPanel cannot be mounted");
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
     return;
   }
 
@@ -1034,11 +1046,10 @@ ShellRoot {
     const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
       encoding: "utf8",
       timeout: 25000,
-      env: {
-        ...process.env,
+      env: buildQuickshellEnv({
         HOME: tmpDir,
         ARDOISE_DATA_DIR: dataDir
-      }
+      })
     });
 
     const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
@@ -1080,12 +1091,8 @@ test("Quickshell Task Menu & Archive [local-only]: context menu actions and arch
   // Exercises the two new surfaces on a real window: the K context menu
   // (PanelLogic-routed) and the archive browser restoring a task out of a
   // 5,000-item archive, asserting the ListView stays virtualized.
-  if (process.env.CI) {
-    t.skip("local-only: needs a wlr-layer-shell compositor to mount KeyboardPanel");
-    return;
-  }
-  if (!process.env.WAYLAND_DISPLAY) {
-    t.skip("local-only: no Wayland display, so KeyboardPanel cannot be mounted");
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
     return;
   }
 
@@ -1282,7 +1289,7 @@ ShellRoot {
     const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
       encoding: "utf8",
       timeout: 25000,
-      env: { ...process.env, HOME: tmpDir, ARDOISE_DATA_DIR: dataDir }
+      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
     });
     const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
     const pick = (key: string) => new RegExp("\\[TM\\] " + key + "=(\\S+)").exec(output)?.[1];
@@ -1329,12 +1336,8 @@ test("Quickshell Archive Safety [local-only]: restore/purge never lose data and 
   //   - restoring twice does not duplicate,
   //   - a duplicate seeded in both files is reconciled on load,
   //   - permanent delete removes only the archive entry.
-  if (process.env.CI) {
-    t.skip("local-only: needs a wlr-layer-shell compositor to mount BarWidget's panel loader");
-    return;
-  }
-  if (!process.env.WAYLAND_DISPLAY) {
-    t.skip("local-only: no Wayland display");
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
     return;
   }
 
@@ -1414,7 +1417,7 @@ ShellRoot {
     const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
       encoding: "utf8",
       timeout: 30000,
-      env: { ...process.env, HOME: tmpDir, ARDOISE_DATA_DIR: dataDir }
+      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
     });
     const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
     assert.ok(/\[SAFE\] done=1/.test(output), "archive-safety harness did not run to completion:\n" + output);
@@ -1449,12 +1452,8 @@ test("Quickshell ContextActionMenu Hold [local-only]: charge confirms, early rel
   // LOCAL-ONLY (mounts a window). Exercises the menu-level hold state machine
   // directly: a hold item must charge over holdDuration and only fire
   // itemActivated on completion; releasing early must cancel.
-  if (process.env.CI) {
-    t.skip("local-only: needs a wlr-layer-shell compositor");
-    return;
-  }
-  if (!process.env.WAYLAND_DISPLAY) {
-    t.skip("local-only: no Wayland display");
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
     return;
   }
   const quickshellPath = findOnPath("quickshell");
@@ -1548,7 +1547,7 @@ ShellRoot {
     const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
       encoding: "utf8",
       timeout: 20000,
-      env: { ...process.env, HOME: tmpDir }
+      env: buildQuickshellEnv({ HOME: tmpDir })
     });
     const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
 
@@ -1567,12 +1566,8 @@ ShellRoot {
 });
 
 test("Quickshell ArchiveModal Lifecycle [local-only]: opening synchronizes, acquires focus, and closes via Escape without QML errors", (t) => {
-  if (process.env.CI) {
-    t.skip("local-only: needs a wlr-layer-shell compositor");
-    return;
-  }
-  if (!process.env.WAYLAND_DISPLAY) {
-    t.skip("local-only: no Wayland display");
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
     return;
   }
   const quickshellPath = findOnPath("quickshell");
@@ -1684,7 +1679,7 @@ ShellRoot {
     const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
       encoding: "utf8",
       timeout: 20000,
-      env: { ...process.env, HOME: tmpDir, ARDOISE_DATA_DIR: dataDir }
+      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
     });
     const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
 
@@ -1704,12 +1699,8 @@ ShellRoot {
 });
 
 test("Quickshell Restored Task Cycle [local-only]: unarchive synchronizes store, toggle done, clear completed moves back to archive without vanishing", (t) => {
-  if (process.env.CI) {
-    t.skip("local-only: needs a wlr-layer-shell compositor");
-    return;
-  }
-  if (!process.env.WAYLAND_DISPLAY) {
-    t.skip("local-only: no Wayland display");
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
     return;
   }
   const quickshellPath = findOnPath("quickshell");
@@ -1807,7 +1798,7 @@ ShellRoot {
     const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
       encoding: "utf8",
       timeout: 25000,
-      env: { ...process.env, HOME: tmpDir, ARDOISE_DATA_DIR: dataDir }
+      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
     });
     const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
 
@@ -1829,12 +1820,8 @@ ShellRoot {
 });
 
 test("Quickshell ArchiveModal Hold Delete [local-only]: holding x with auto-repeat typematic events completes purge and deletes from disk", (t) => {
-  if (process.env.CI) {
-    t.skip("local-only: needs a wlr-layer-shell compositor");
-    return;
-  }
-  if (!process.env.WAYLAND_DISPLAY) {
-    t.skip("local-only: no Wayland display");
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
     return;
   }
   const quickshellPath = findOnPath("quickshell");
@@ -1970,7 +1957,7 @@ ShellRoot {
     const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
       encoding: "utf8",
       timeout: 25000,
-      env: { ...process.env, HOME: tmpDir, ARDOISE_DATA_DIR: dataDir }
+      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
     });
     const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
 

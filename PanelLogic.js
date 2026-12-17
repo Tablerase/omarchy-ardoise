@@ -282,8 +282,8 @@ function resolveBindings(userConfig) {
  * @returns {Array<{key: string, desc: string, category: string}>}
  */
 function getKeybindingsList(detectedPanelShortcut, detectedQuickAddShortcut, activeBindings) {
-  var panelShortcut = detectedPanelShortcut || "SUPER + ALT + T";
-  var quickAddShortcut = detectedQuickAddShortcut || "SUPER + SHIFT + T";
+  var panelShortcut = detectedPanelShortcut || "SUPER + SHIFT + ALT + T";
+  var quickAddShortcut = detectedQuickAddShortcut || "SUPER + ALT + T";
   var b = (activeBindings && activeBindings.bindings) ? activeBindings.bindings : DEFAULT_BINDINGS;
 
   /**
