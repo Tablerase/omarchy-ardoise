@@ -506,6 +506,10 @@ Item {
   }
 
   function handleReturn() {
+    if (root.showTaskMenu) {
+      Logic.handleReturn(root, TodoStore)
+      return
+    }
     root._suppressActivateOnReturn = true
     Qt.callLater(function() { root._suppressActivateOnReturn = false })
     Logic.handleReturn(root, TodoStore)
@@ -978,6 +982,7 @@ Item {
     root.focusSection = "tasks"
     root.cursorActive = true
     root.savePendingNotes()
+    root.releaseFocus()
     root.taskMenuItems = Logic.getTaskMenuItems(task)
     root.taskMenuIndex = 0
     root.taskMenuTitle = TodoStore.capitalizeTitle(String(task.title || ""))
@@ -3844,6 +3849,7 @@ Item {
     title: root.taskMenuTitle
     meta: root.taskMenuMeta
     bar: root.bar
+    onSelectionRequested: function(idx) { root.taskMenuIndex = idx }
     onItemActivated: function(actionId) { root.activateTaskMenuItem(actionId) }
     onCloseRequested: root.closeTaskMenu()
   }

@@ -179,6 +179,10 @@ Rectangle {
 
   function openContextMenuForSelected() {
     if (!root.selectedSnapshot) return
+    if (typeof searchField !== "undefined" && searchField && searchField.activeFocus) {
+      searchField.focus = false
+    }
+    root.forceActiveFocus()
     if (snapshotList && snapshotList.currentItem) {
       var mapped = snapshotList.currentItem.mapToItem(root, snapshotList.currentItem.width - Style.space(270), snapshotList.currentItem.height / 2)
       contextMenu.open(root.selectedSnapshot, mapped.x, mapped.y)
@@ -1135,6 +1139,10 @@ Rectangle {
                   onClicked: {
                     root.selectedIndex = snapshotItem.index
                     root.snapshotSection = "snapshots"
+                    if (typeof searchField !== "undefined" && searchField && searchField.activeFocus) {
+                      searchField.focus = false
+                    }
+                    root.forceActiveFocus()
                     var pos = moreBtn.mapToItem(root, moreBtn.width / 2, moreBtn.height)
                     contextMenu.open(snapshotItem.modelData, pos.x - Style.space(200), pos.y)
                   }

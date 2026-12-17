@@ -1972,3 +1972,323 @@ ShellRoot {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Quickshell Contextual Menus [local-only]: Panel, Archive, and Git menus share vim/Tab nav, survive hover without breaking bindings, reclaim focus, and activate on Enter", (t) => {
+  // LOCAL-ONLY (mounts real Panel.qml with KeyboardPanel + PanelKeyCatcher).
+  // Guards against:
+  //   1. Mouse hover in ContextActionMenu imperatively overwriting selectedIndex and
+  //      permanently destroying host QML bindings (taskMenuIndex / menuIndex / selectedMenuIndex).
+  //   2. Missing Tab / Shift+Tab wrap-around in task, archive, and git contextual menus
+  //      (or Tab leaking behind the menu into focusSection / switchPanel / Qt focus chain).
+  //   3. Panel.qml / PanelContent.qml swallowing Enter -> Activate when showTaskMenu is true.
+  //   4. Opening a context menu while an input/search field has focus failing to reclaim focus.
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
+    return;
+  }
+  const quickshellPath = findOnPath("quickshell");
+  if (!quickshellPath) {
+    t.skip("quickshell binary not found on system PATH");
+    return;
+  }
+  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
+  const commonsDir = path.join(omarchyPath, "shell", "Commons");
+  const uiDir = path.join(omarchyPath, "shell", "Ui");
+  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
+    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
+    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-ctx-menus-"));
+  try {
+    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
+    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
+    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
+
+    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
+    fs.mkdirSync(dataDir, { recursive: true });
+    const store = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal"],
+      todos: [
+        { id: 10, title: "Task with notes", description: "Some notes", profile: "personal", done: false, createdAt: 1000, location: { localPath: "/tmp" } },
+        { id: 11, title: "Second task", description: "", profile: "personal", done: false, createdAt: 1001 }
+      ]
+    };
+    const archived = [
+      { id: 20, title: "Archived alpha", description: "Old notes", profile: "personal", done: true, createdAt: 900, completedAt: 950 },
+      { id: 21, title: "Archived beta", description: "", profile: "personal", done: true, createdAt: 901, completedAt: 951 }
+    ];
+    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
+    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
+
+    const harnessQml = `//@ pragma OmarchyLoadPatch
+import QtQuick
+import Quickshell
+import Quickshell.Wayland
+import qs.Commons
+import qs.Ui
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    property int panelSwitched: 0
+
+    PanelWindow {
+        id: fakeBar
+        anchors { top: true; left: true; right: true }
+        implicitHeight: 30
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.layer: WlrLayer.Overlay
+
+        Item { id: anchor; width: 20; height: 30 }
+        Plugin.BarWidget { id: barWidget }
+    }
+
+    QtObject {
+        id: fakeBarObj
+        property string position: "top"
+        property string fontFamily: Style.font.family
+        property color barForeground: Color.foreground
+        property color urgent: Color.urgent
+        property real barSize: 30
+        function switchPanelFrom() { root.panelSwitched++; return true }
+        function requestPopout() {}
+        function releasePopout() {}
+    }
+
+    Plugin.Panel {
+        id: ardoisePanel
+        bar: fakeBarObj
+        anchorItem: anchor
+        hostWidget: barWidget
+        barWidget: barWidget
+    }
+
+    function fail(code, msg) {
+        console.error("[CTX FAIL] " + msg)
+        Qt.exit(code)
+    }
+
+    Timer {
+        interval: 200; running: true
+        onTriggered: {
+            ardoisePanel.open()
+        }
+    }
+
+    Timer {
+        interval: 700; running: true
+        onTriggered: {
+            var pc = ardoisePanel.panelContent
+            var kc = ardoisePanel.keyCatcher
+            var tm = pc.taskMenu
+
+            // ---- 1. Default Panel Task Context Menu ----
+            pc.focusSection = "input"
+            pc.focusInputField()
+            // Opening task menu via right-click path while input has focus must reclaim focus
+            pc.openTaskMenuAt(0, 140, 140)
+            if (!pc.showTaskMenu) { fail(101, "openTaskMenuAt failed to open task menu"); return }
+            if (pc.activeFocusBlocked || kc.blocked) { fail(102, "openTaskMenuAt failed to clear activeFocusBlocked"); return }
+
+            var tmLen = pc.taskMenuItems.length
+            if (tmLen < 5) { fail(103, "expected >= 5 task menu items, got " + tmLen); return }
+
+            // Simulate mouse hover via selectionRequested (must NOT destroy binding!)
+            tm.selectionRequested(2)
+            if (pc.taskMenuIndex !== 2 || tm.selectedIndex !== 2) {
+                fail(104, "task menu hover desynced: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+            }
+
+            // Vim j / k through real PanelKeyCatcher signals must update BOTH host and menu.selectedIndex
+            kc.moveRequested(0, 1)
+            if (pc.taskMenuIndex !== 3 || tm.selectedIndex !== 3) {
+                fail(105, "task menu j after hover failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+            }
+            kc.moveRequested(0, -1)
+            if (pc.taskMenuIndex !== 2 || tm.selectedIndex !== 2) {
+                fail(106, "task menu k after hover failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+            }
+
+            // g / G jump first / last
+            kc.textKey("G", 0)
+            if (pc.taskMenuIndex !== tmLen - 1 || tm.selectedIndex !== tmLen - 1) {
+                fail(107, "task menu G failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+            }
+
+            // Tab wraps from last -> 0 without moving focusSection or switching bar panels
+            kc.tabRequested(1)
+            if (pc.taskMenuIndex !== 0 || tm.selectedIndex !== 0) {
+                fail(108, "task menu Tab wrap failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+            }
+            if (pc.focusSection !== "tasks" || root.panelSwitched !== 0) {
+                fail(109, "task menu Tab leaked to panel: section=" + pc.focusSection + " switched=" + root.panelSwitched); return
+            }
+
+            // Shift+Tab wraps from 0 -> last
+            kc.tabRequested(-1)
+            if (pc.taskMenuIndex !== tmLen - 1 || tm.selectedIndex !== tmLen - 1) {
+                fail(110, "task menu Shift+Tab wrap failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+            }
+
+            // Enter (returnRequested + activateRequested through real Panel.qml!) must activate item 0
+            kc.textKey("g", 0)
+            if (pc.taskMenuIndex !== 0 || tm.selectedIndex !== 0) {
+                fail(111, "task menu g failed"); return
+            }
+            kc.returnRequested()
+            kc.activateRequested(0)
+            if (pc.showTaskMenu) {
+                fail(112, "Enter (returnRequested + activateRequested) was swallowed in Panel.qml task menu!"); return
+            }
+            console.log("[CTX] panel=1")
+
+            // ---- 2. Archive Modal Context Menu ----
+            pc.openArchiveModal()
+        }
+    }
+
+    Timer {
+        interval: 1200; running: true
+        onTriggered: {
+            var pc = ardoisePanel.panelContent
+            var am = pc.archiveModal
+            var acm = am.contextMenu
+
+            if (!am.isOpen) { fail(120, "ArchiveModal failed to open"); return }
+            am.activateSearch()
+            am.openMenuAt(0, 140, 140)
+            if (!am.showMenu) { fail(121, "ArchiveModal openMenuAt failed"); return }
+
+            var amLen = am.menuItems.length
+            if (amLen < 5) { fail(122, "expected >= 5 archive menu items, got " + amLen); return }
+
+            // Hover then vim + Tab nav (must keep host menuIndex and contextMenu.selectedIndex synced)
+            acm.selectionRequested(2)
+            if (am.menuIndex !== 2 || acm.selectedIndex !== 2) {
+                fail(123, "archive menu hover desynced: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            }
+
+            var evJ = { key: Qt.Key_J, text: "j", modifiers: 0, accepted: false, isAutoRepeat: false }
+            am.handleKey(evJ)
+            if (!evJ.accepted || am.menuIndex !== 3 || acm.selectedIndex !== 3) {
+                fail(124, "archive menu j failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            }
+
+            var evK = { key: Qt.Key_K, text: "k", modifiers: 0, accepted: false, isAutoRepeat: false }
+            am.handleKey(evK)
+            if (!evK.accepted || am.menuIndex !== 2 || acm.selectedIndex !== 2) {
+                fail(125, "archive menu k failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            }
+
+            var evG = { key: Qt.Key_G, text: "G", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false }
+            am.handleKey(evG)
+            if (am.menuIndex !== amLen - 1 || acm.selectedIndex !== amLen - 1) {
+                fail(126, "archive menu G failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            }
+
+            // Tab wraps from last -> 0 and MUST accept event so Qt focus traversal never steals focus
+            var evTab = { key: Qt.Key_Tab, text: "", modifiers: 0, accepted: false, isAutoRepeat: false }
+            am.handleKey(evTab)
+            if (!evTab.accepted || am.menuIndex !== 0 || acm.selectedIndex !== 0) {
+                fail(127, "archive menu Tab wrap failed: accepted=" + evTab.accepted + " host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            }
+
+            // Backtab / Shift+Tab wraps from 0 -> last
+            var evBacktab = { key: Qt.Key_Backtab, text: "", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false }
+            am.handleKey(evBacktab)
+            if (!evBacktab.accepted || am.menuIndex !== amLen - 1 || acm.selectedIndex !== amLen - 1) {
+                fail(128, "archive menu Shift+Tab wrap failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            }
+
+            // Unhandled key must still be accepted (swallowed)
+            var evStray = { key: Qt.Key_Z, text: "z", modifiers: 0, accepted: false, isAutoRepeat: false }
+            am.handleKey(evStray)
+            if (!evStray.accepted || !am.showMenu) {
+                fail(129, "archive menu failed to swallow stray key"); return
+            }
+
+            // q dismisses menu without closing ArchiveModal
+            am.handleKey({ key: Qt.Key_Q, text: "q", modifiers: 0, accepted: false, isAutoRepeat: false })
+            if (am.showMenu || !am.isOpen) {
+                fail(130, "archive menu q failed to dismiss only the menu"); return
+            }
+
+            // Reopen with K, jump to first (restore), activate with Enter
+            am.handleKey({ key: Qt.Key_K, text: "K", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
+            if (!am.showMenu || am.menuIndex !== 0 || acm.selectedIndex !== 0) {
+                fail(131, "archive menu reopen via K failed: show=" + am.showMenu + " host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            }
+            am.handleKey({ key: Qt.Key_Return, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
+            if (am.showMenu) {
+                fail(132, "archive menu Enter failed to activate & close"); return
+            }
+            am.close()
+            console.log("[CTX] archive=1")
+
+            // ---- 3. Git Modal Context Menu (GitContextMenu -> ContextActionMenu) ----
+            pc.showGitModal = true
+        }
+    }
+
+    Timer {
+        interval: 1700; running: true
+        onTriggered: {
+            var pc = ardoisePanel.panelContent
+            var gm = pc.gitModal
+            var gcm = gm.contextMenu
+            if (!gm.isOpen) { fail(140, "GitModal failed to open"); return }
+
+            gcm.open({ hash: "abcdef1234567890", shortHash: "abcdef1", cleanMessage: "Snap", deviceName: "dev" }, 120, 120)
+            if (!gcm.isOpen) { fail(141, "GitContextMenu failed to open"); return }
+            if (gcm.card.width <= 0 || gcm.card.height <= 0) {
+                fail(142, "GitContextMenu card size invalid: " + gcm.card.width + "x" + gcm.card.height); return
+            }
+
+            var gLen = gcm.menuItems.length
+            gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false, isAutoRepeat: false })
+            if (gcm.selectedMenuIndex !== 1) { fail(143, "GitContextMenu j failed: " + gcm.selectedMenuIndex); return }
+
+            gm.handleKey({ key: Qt.Key_G, text: "G", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
+            if (gcm.selectedMenuIndex !== gLen - 1) { fail(144, "GitContextMenu G failed: " + gcm.selectedMenuIndex); return }
+
+            gm.handleKey({ key: Qt.Key_Tab, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
+            if (gcm.selectedMenuIndex !== 0) { fail(145, "GitContextMenu Tab wrap failed: " + gcm.selectedMenuIndex); return }
+
+            gm.handleKey({ key: Qt.Key_Backtab, text: "", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
+            if (gcm.selectedMenuIndex !== gLen - 1) { fail(146, "GitContextMenu Shift+Tab wrap failed: " + gcm.selectedMenuIndex); return }
+
+            gm.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
+            if (gcm.isOpen || !gm.isOpen) { fail(147, "GitContextMenu Esc failed to dismiss only menu"); return }
+
+            console.log("[CTX] git=1")
+            console.log("[CTX] done=1")
+            Qt.exit(0)
+        }
+    }
+}
+`;
+    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
+
+    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
+      encoding: "utf8",
+      timeout: 25000,
+      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
+    });
+    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+
+    assert.equal(qsResult.status, 0, "contextual menus harness exited non-zero (" + qsResult.status + "):\n" + output);
+    assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
+    assert.ok(/\[CTX\] panel=1/.test(output), "default panel task context menu checks did not pass:\n" + output);
+    assert.ok(/\[CTX\] archive=1/.test(output), "archive modal context menu checks did not pass:\n" + output);
+    assert.ok(/\[CTX\] git=1/.test(output), "git modal context menu checks did not pass:\n" + output);
+    assert.ok(/\[CTX\] done=1/.test(output), "contextual menus harness did not finish:\n" + output);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

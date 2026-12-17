@@ -14,6 +14,8 @@ Panel {
   property var anchorItem: null
   property var hostWidget: null
   property var barWidget: null
+  property alias keyCatcher: keyCatcher
+  property alias panelContent: panelContent
 
   property string detectedShortcut: detectedPanelShortcut
   property string detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
@@ -158,6 +160,7 @@ Panel {
       anchors.fill: parent
       blocked: panelContent.activeFocusBlocked
       Keys.onPressed: function(event) {
+        if (keyCatcher.blocked) return
         if (event.key === Qt.Key_F2) {
           event.accepted = true
           panelContent.handleTextKey("r")
@@ -189,6 +192,10 @@ Panel {
         panelContent.handleMove(dx, dy)
       }
       onReturnRequested: {
+        if (panelContent.showTaskMenu) {
+          panelContent.handleReturn()
+          return
+        }
         panel._returnHandledThisFrame = true
         Qt.callLater(function() { panel._returnHandledThisFrame = false })
         panelContent.handleReturn()

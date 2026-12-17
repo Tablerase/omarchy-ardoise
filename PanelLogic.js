@@ -115,6 +115,24 @@ function getTaskMenuItems(task) {
 }
 
 /**
+ * Steps a contextual menu selection index by `delta`, either clamping at the
+ * bounds (vim/arrow motions) or wrapping around (Tab / Shift+Tab).
+ * @param {number} currentIndex
+ * @param {number} count
+ * @param {number} delta
+ * @param {boolean} [wrap]
+ * @returns {number}
+ */
+function stepContextMenuIndex(currentIndex, count, delta, wrap) {
+  if (!count || count <= 0) return 0;
+  var cur = (currentIndex >= 0 && currentIndex < count) ? currentIndex : 0;
+  if (wrap) {
+    return ((cur + delta) % count + count) % count;
+  }
+  return Math.max(0, Math.min(count - 1, cur + delta));
+}
+
+/**
  * Maps a menu keypress to a contextual menu action id, or null.
  * @param {string} text
  * @returns {string|null}
@@ -495,7 +513,7 @@ function handleMove(root, dx, dy, TodoStore) {
   if (root.showTaskMenu) {
     var menuLen = (root.taskMenuItems && root.taskMenuItems.length) ? root.taskMenuItems.length : 0;
     if (menuLen > 0 && dy !== 0) {
-      root.taskMenuIndex = Math.max(0, Math.min(menuLen - 1, (root.taskMenuIndex || 0) + dy));
+      root.taskMenuIndex = stepContextMenuIndex(root.taskMenuIndex || 0, menuLen, dy, false);
     }
     return;
   }
@@ -711,6 +729,17 @@ function handleMove(root, dx, dy, TodoStore) {
  * @returns {boolean}
  */
 function handleTab(root, direction, TodoStore) {
+  // While the contextual menu is open, Tab / Shift+Tab cycles its selection
+  // instead of moving panel focus sections or switching bar panels.
+  if (root.showTaskMenu) {
+    var menuLen = (root.taskMenuItems && root.taskMenuItems.length) ? root.taskMenuItems.length : 0;
+    if (menuLen > 0) {
+      var step = direction < 0 ? -1 : 1;
+      root.taskMenuIndex = stepContextMenuIndex(root.taskMenuIndex || 0, menuLen, step, true);
+    }
+    return true;
+  }
+
   root.cursorActive = true;
   root.mouseMovementDetected = false;
 
@@ -793,6 +822,15 @@ function handleTextKey(root, text, TodoStore, activeBindings) {
     if (text === "q" || text === "Q") {
       if (typeof root.closeTaskMenu === "function") root.closeTaskMenu();
       else root.showTaskMenu = false;
+      return;
+    }
+    if (text === "g") {
+      root.taskMenuIndex = 0;
+      return;
+    }
+    if (text === "G") {
+      var lastMenuIdx = (root.taskMenuItems && root.taskMenuItems.length > 0) ? (root.taskMenuItems.length - 1) : 0;
+      root.taskMenuIndex = lastMenuIdx;
       return;
     }
     var menuAction = taskMenuActionForKey(text);
@@ -1420,6 +1458,7 @@ if (typeof module !== "undefined" && module.exports) {
     handleTextKey: handleTextKey,
     DEFAULT_BINDINGS: DEFAULT_BINDINGS,
     TASK_MENU_ITEMS: TASK_MENU_ITEMS,
+    stepContextMenuIndex: stepContextMenuIndex,
     getTaskMenuItems: getTaskMenuItems,
     taskMenuActionForKey: taskMenuActionForKey,
     ARCHIVE_MENU_ITEMS: ARCHIVE_MENU_ITEMS,

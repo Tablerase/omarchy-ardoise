@@ -31,6 +31,7 @@ Rectangle {
   property string searchQuery: ""
 
   // Contextual menu state (K / right-click).
+  property alias contextMenu: contextMenu
   property bool showMenu: false
   property int menuIndex: 0
   property var menuItems: []
@@ -56,6 +57,8 @@ Rectangle {
 
   function open() {
     isOpen = true
+    showMenu = false
+    menuIndex = 0
     selectedIndex = 0
     searchActive = false
     searchQuery = ""
@@ -65,11 +68,16 @@ Rectangle {
 
   onIsOpenChanged: {
     if (isOpen) {
+      showMenu = false
+      menuIndex = 0
       selectedIndex = 0
       searchActive = false
       searchQuery = ""
       refresh()
       Qt.callLater(function() { root.forceActiveFocus() })
+    } else {
+      showMenu = false
+      menuIndex = 0
     }
   }
 
@@ -193,6 +201,10 @@ Rectangle {
       }
     }
     root.showMenu = true
+    if (typeof searchField !== "undefined" && searchField && searchField.activeFocus) {
+      searchField.focus = false
+    }
+    root.forceActiveFocus()
   }
 
   function openMenu() {
@@ -239,36 +251,7 @@ Rectangle {
   function handleKey(event) {
     // The contextual menu owns the keyboard while open.
     if (root.showMenu) {
-      if (event.key === Qt.Key_Escape || event.text === "q") {
-        event.accepted = true
-        root.closeMenu()
-        return
-      }
-      if (event.key === Qt.Key_Down || event.text === "j") {
-        event.accepted = true
-        root.menuIndex = Math.min(root.menuItems.length - 1, root.menuIndex + 1)
-        return
-      }
-      if (event.key === Qt.Key_Up || event.text === "k") {
-        event.accepted = true
-        root.menuIndex = Math.max(0, root.menuIndex - 1)
-        return
-      }
-      if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-        event.accepted = true
-        if (event.isAutoRepeat) return
-        var sel = root.menuItems[root.menuIndex]
-        if (sel && sel.hold) contextMenu.startSelectedHold()
-        else root.activateMenuAction(sel ? sel.id : "")
-        return
-      }
-      var menuAct = Logic.archiveMenuActionForKey(event.text)
-      if (menuAct) {
-        event.accepted = true
-        if (event.isAutoRepeat) return
-        if (menuAct === "delete_permanent") contextMenu.startHoldFor("delete_permanent")
-        else root.activateMenuAction(menuAct)
-      }
+      contextMenu.handleKey(event)
       return
     }
 
@@ -277,12 +260,14 @@ Rectangle {
       root.close()
       return
     }
-    if (searchActive && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+    var searchFocused = (typeof searchField !== "undefined" && searchField && searchField.activeFocus)
+    if (searchFocused && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
       event.accepted = true
+      searchField.focus = false
       root.forceActiveFocus()
       return
     }
-    if (searchActive) return
+    if (searchFocused) return
 
     // K opens the contextual menu (uppercase only: lowercase k is navigation).
     if (event.text === "K" || (event.key === Qt.Key_K && (event.modifiers & Qt.ShiftModifier))) {
@@ -370,8 +355,7 @@ Rectangle {
     if (event.isAutoRepeat) return
     // Releasing the hold key cancels an in-progress permanent delete, whether
     // it is the context-menu hold or the direct x-hold on the selected row.
-    if (root.showMenu && contextMenu && typeof contextMenu.stopHold === "function") {
-      contextMenu.stopHold()
+    if (root.showMenu && contextMenu && contextMenu.handleKeyRelease(event)) {
       return
     }
     if (typeof purgeHold !== "undefined" && purgeHold && purgeHold.progress > 0 && typeof purgeHold.stopCharging === "function") {
@@ -492,7 +476,10 @@ Rectangle {
           color: root.barForeground
           background: null
           onTextChanged: root.searchQuery = text
-          onAccepted: root.forceActiveFocus()
+          onAccepted: {
+            searchField.focus = false
+            root.forceActiveFocus()
+          }
           Keys.onEscapePressed: function(event) {
             event.accepted = true
             root.closeSearch()
@@ -715,6 +702,7 @@ Rectangle {
     title: root.menuTitle
     meta: root.menuMeta
     bar: root.bar
+    onSelectionRequested: function(idx) { root.menuIndex = idx }
     onItemActivated: function(actionId) { root.activateMenuAction(actionId) }
     onCloseRequested: root.closeMenu()
   }

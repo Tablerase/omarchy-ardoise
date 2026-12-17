@@ -745,10 +745,13 @@ test("UI Tooltip Badges & Shortcut Parity: KeyBadge and ShortcutToolTip componen
       contextMenuContent.includes("signal copyHashRequested"),
     "GitContextMenu must define rollbackRequested, recoverRequested, and copyHashRequested signals"
   );
+  const contextActionMenuContent = fs.readFileSync(path.join(repoDir, "ui", "ContextActionMenu.qml"), "utf8");
   assert.ok(
-    contextMenuContent.includes("implicitHeight: card.contentTopInset + card.contentBottomInset + menuContent.implicitHeight") &&
-      contextMenuContent.includes("height: implicitHeight"),
-    "GitContextMenu card must define explicit height derived from menuContent"
+    contextMenuContent.includes("ContextActionMenu {") &&
+      contextMenuContent.includes("property alias card: menu.card") &&
+      contextActionMenuContent.includes("implicitHeight: card.contentTopInset + card.contentBottomInset + menuContent.implicitHeight") &&
+      contextActionMenuContent.includes("height: implicitHeight"),
+    "GitContextMenu must delegate to ContextActionMenu whose card defines explicit height derived from menuContent"
   );
 
   // 4. Chip variant design system and interactions
@@ -1449,10 +1452,12 @@ test("Right-click, archive menu/delete, and data-loss safeguards: contracts", ()
     "the task menu's delete item must be a hold-to-confirm item"
   );
   assert.ok(
-    archiveModal.includes("contextMenu.startSelectedHold()") &&
-      archiveModal.includes('contextMenu.startHoldFor("delete_permanent")') &&
-      archiveModal.includes("contextMenu.stopHold()"),
-    "ArchiveModal must route the archive menu's hold through ContextActionMenu"
+    archiveModal.includes("contextMenu.handleKey(event)") &&
+      archiveModal.includes("contextMenu.handleKeyRelease(event)") &&
+      contextMenu.includes("function startSelectedHold()") &&
+      contextMenu.includes("root.startHoldAt(index)") &&
+      contextMenu.includes("root.stopHold()"),
+    "ArchiveModal must delegate menu key/hold handling through ContextActionMenu"
   );
 
   // GitModal / ArchiveModal context menus open with uppercase K only.
@@ -2151,6 +2156,60 @@ test("GitModal Action Wiring, Context Menu & Visual Feedback Invariants", () => 
       gitModal.includes("onCopyHashRequested: function(hash) {") &&
       gitModal.includes("root.copyHash(hash)"),
     "GitContextMenu signals must be cleanly connected to BarWidget and GitModal actions"
+  );
+});
+
+test("Unified ContextActionMenu: one-way selectionRequested binding, vim/Tab nav, and Enter passthrough", () => {
+  const contextMenu = fs.readFileSync(path.join(repoDir, "ui", "ContextActionMenu.qml"), "utf8");
+  const panelQml = fs.readFileSync(path.join(repoDir, "Panel.qml"), "utf8");
+  const panelContent = fs.readFileSync(path.join(repoDir, "PanelContent.qml"), "utf8");
+  const panelLogic = fs.readFileSync(path.join(repoDir, "PanelLogic.js"), "utf8");
+  const archiveModal = fs.readFileSync(path.join(repoDir, "ui", "ArchiveModal.qml"), "utf8");
+  const gitContextMenu = fs.readFileSync(path.join(repoDir, "ui", "GitContextMenu.qml"), "utf8");
+
+  // Regression guard: ContextActionMenu must NEVER imperatively assign root.selectedIndex
+  // (which permanently destroys host QML bindings like `selectedIndex: root.taskMenuIndex`).
+  const contextMenuNoComments = contextMenu.replace(/\/\/[^\n]*/g, "");
+  assert.ok(
+    !/root\.selectedIndex\s*=(?!=)/.test(contextMenuNoComments),
+    "ContextActionMenu must never imperatively assign root.selectedIndex; emit selectionRequested instead"
+  );
+  assert.ok(
+    contextMenu.includes("signal selectionRequested(int index)") &&
+      contextMenu.includes("onEntered: root.selectionRequested(menuItem.index)") &&
+      contextMenu.includes("function handleKey(event)") &&
+      contextMenu.includes("function handleKeyRelease(event)") &&
+      contextMenu.includes("Qt.Key_Tab") &&
+      contextMenu.includes("Qt.Key_Backtab") &&
+      contextMenu.includes("function stepSelection(delta, wrap)"),
+    "ContextActionMenu must emit selectionRequested on hover and own canonical vim/Tab handleKey"
+  );
+
+  // All three hosts must wire onSelectionRequested back to their index property.
+  assert.ok(
+    panelContent.includes("onSelectionRequested: function(idx) { root.taskMenuIndex = idx }") &&
+      archiveModal.includes("onSelectionRequested: function(idx) { root.menuIndex = idx }") &&
+      gitContextMenu.includes("onSelectionRequested: function(idx) { root.selectedMenuIndex = idx }"),
+    "PanelContent, ArchiveModal, and GitContextMenu must all sync selectedIndex via onSelectionRequested"
+  );
+
+  // Default panel must handle Tab while showTaskMenu is true, reclaim focus on openTaskMenuAt,
+  // and NOT suppress Enter -> Activate when the task menu is open.
+  assert.ok(
+    panelLogic.includes("function stepContextMenuIndex(") &&
+      panelLogic.slice(panelLogic.indexOf("function handleTab("), panelLogic.indexOf("function handleTextKey(")).includes("if (root.showTaskMenu)"),
+    "PanelLogic.handleTab must cycle taskMenuIndex when showTaskMenu is true"
+  );
+  assert.ok(
+    panelQml.includes("if (keyCatcher.blocked) return") &&
+      panelQml.includes("if (panelContent.showTaskMenu) {\n          panelContent.handleReturn()\n          return\n        }") &&
+      panelContent.includes("if (root.showTaskMenu) {\n      Logic.handleReturn(root, TodoStore)\n      return\n    }"),
+    "Panel.qml and PanelContent.qml must guard blocked keys and allow Enter to activate task menu items"
+  );
+  assert.ok(
+    panelContent.slice(panelContent.indexOf("function openTaskMenuAt("), panelContent.indexOf("function openTaskMenu(")).includes("root.releaseFocus()") &&
+      archiveModal.slice(archiveModal.indexOf("function openMenuAt("), archiveModal.indexOf("function openMenu(")).includes("root.forceActiveFocus()"),
+    "Opening task or archive context menus must reclaim focus from any active text field"
   );
 });
 

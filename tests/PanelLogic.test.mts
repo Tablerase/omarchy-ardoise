@@ -24,6 +24,7 @@ const {
   handleKeyRelease,
   handleTextKey,
   DEFAULT_BINDINGS,
+  stepContextMenuIndex,
   getTaskMenuItems,
   taskMenuActionForKey,
   getArchiveMenuItems,
@@ -1005,6 +1006,31 @@ test("task context menu: K opens, j/k navigates, Enter/Space activate, Esc close
   const last = mockRoot.taskMenuItems.length - 1;
   for (let i = 0; i < mockRoot.taskMenuItems.length + 3; i++) handleMove(mockRoot, 0, 1, TodoStore);
   assert.equal(mockRoot.taskMenuIndex, last, "selection clamps at the bottom");
+
+  // Tab / Shift+Tab wrap around the task menu without leaving the menu or
+  // changing focusSection behind it.
+  let inputFocused = 0;
+  mockRoot.focusInputField = () => { inputFocused++; };
+  mockRoot.focusSection = "tasks";
+  mockRoot.taskMenuIndex = last;
+  assert.equal(handleTab(mockRoot, 1, TodoStore), true, "Tab must be consumed while task menu is open");
+  assert.equal(mockRoot.taskMenuIndex, 0, "Tab wraps from last menu item back to first");
+  assert.equal(mockRoot.focusSection, "tasks", "Tab must not change focusSection behind the open task menu");
+  assert.equal(inputFocused, 0, "Tab must not focus input field behind the open task menu");
+  assert.equal(handleTab(mockRoot, -1, TodoStore), true, "Shift+Tab must be consumed while task menu is open");
+  assert.equal(mockRoot.taskMenuIndex, last, "Shift+Tab wraps from first menu item to last");
+
+  // g / G jump to top / bottom of the task menu.
+  handleTextKey(mockRoot, "g", TodoStore);
+  assert.equal(mockRoot.taskMenuIndex, 0, "g jumps to first menu item");
+  handleTextKey(mockRoot, "G", TodoStore);
+  assert.equal(mockRoot.taskMenuIndex, last, "G jumps to last menu item");
+
+  // stepContextMenuIndex clamps when wrap=false and wraps when wrap=true.
+  assert.equal(stepContextMenuIndex(0, 5, -1, false), 0);
+  assert.equal(stepContextMenuIndex(4, 5, 1, false), 4);
+  assert.equal(stepContextMenuIndex(0, 5, -1, true), 4);
+  assert.equal(stepContextMenuIndex(4, 5, 1, true), 0);
 
   // Enter is delivered as return + activate: handleReturn must NOT consume it.
   mockRoot.taskMenuIndex = 0;
