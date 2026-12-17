@@ -199,7 +199,10 @@ Item {
     if (!cleanTag) return
     var task = TodoStore.getTaskById(root.store, taskId)
     if (!task) return
-    var tags = Array.isArray(task.tags) ? task.tags.slice() : []
+    var tags = []
+    if (TodoStore.isList(task.tags)) {
+      for (var ti = 0; ti < task.tags.length; ti++) tags.push(task.tags[ti])
+    }
     if (tags.indexOf(cleanTag) === -1) {
       tags.push(cleanTag)
       root.updateTodo(taskId, { tags: tags })
@@ -209,9 +212,13 @@ Item {
   function removeTagFromTask(taskId, tag) {
     var task = TodoStore.getTaskById(root.store, taskId)
     if (!task) return
-    var tags = Array.isArray(task.tags) ? task.tags.slice() : []
-    var newTags = tags.filter(function(t) { return t !== tag })
-    root.updateTodo(taskId, { tags: newTags })
+    var tags = []
+    if (TodoStore.isList(task.tags)) {
+      for (var ti = 0; ti < task.tags.length; ti++) {
+        if (task.tags[ti] !== tag) tags.push(task.tags[ti])
+      }
+    }
+    root.updateTodo(taskId, { tags: tags })
   }
 
   function activateSearch() {
@@ -600,7 +607,7 @@ Item {
   function checkExpandedSubSectionValidity(list) {
     if (root.expandedTaskId && root.expandedSubSection === "codebase") {
       var expTask = null
-      if (Array.isArray(list)) {
+      if (TodoStore.isList(list)) {
         for (var k = 0; k < list.length; k++) {
           if (list[k].id === root.expandedTaskId) {
             expTask = list[k]
@@ -2304,7 +2311,20 @@ Item {
 
               readonly property alias descAreaInstance: descArea
               readonly property bool hasNotes: Boolean(itemRow.modelData.description && itemRow.modelData.description.trim().length > 0)
-              readonly property bool hasChips: Boolean(itemRow.modelData.dueDate || itemRow.modelData.reminder || (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0) || itemRow.modelData.repo || (itemRow.modelData.tags && itemRow.modelData.tags.length > 0))
+              readonly property var dueDateState: TodoStore.getDueDateState(itemRow.modelData.dueDate, itemRow.isDone)
+              readonly property string formattedDueDate: TodoStore.formatDueDate(itemRow.modelData.dueDate)
+              readonly property var reminderState: TodoStore.getReminderChipState(itemRow.modelData)
+              readonly property string formattedReminderText: TodoStore.formatReminderBadge(
+                (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0)
+                  ? itemRow.modelData.reminders
+                  : itemRow.modelData.reminder
+              )
+              readonly property bool hasChips: Boolean(
+                (itemRow.dueDateState.valid && itemRow.formattedDueDate.length > 0) ||
+                (itemRow.reminderState.hasReminders && itemRow.formattedReminderText.length > 0) ||
+                itemRow.modelData.repo ||
+                (itemRow.modelData.tags && itemRow.modelData.tags.length > 0)
+              )
               readonly property bool hasBadges: hasChips
               readonly property bool isEditing: root.editingTaskId === itemRow.modelData.id
               readonly property bool isCursorSelected: root.cursorActive && (root.focusSection === "tasks") && (delegateRoot.index === root.cursorIndex)
@@ -2312,10 +2332,7 @@ Item {
               readonly property bool isExpanded: root.expandedTaskId === itemRow.modelData.id
               readonly property bool isDone: delegateRoot.isDone
               readonly property bool isOverdueTask: !isDone && TodoStore.isOverdue(itemRow.modelData)
-              readonly property bool isDueTodayTask: !isDone && !isOverdueTask && (
-                (Boolean(itemRow.modelData.dueDate) && (new Date(itemRow.modelData.dueDate).toDateString() === new Date().toDateString())) ||
-                (Boolean(itemRow.modelData.reminder) && (new Date(itemRow.modelData.reminder).toDateString() === new Date().toDateString()))
-              )
+              readonly property bool isDueTodayTask: !isDone && !isOverdueTask && TodoStore.isTaskDueToday(itemRow.modelData)
 
               function ensureDueDateVisible(idx) {
                 if (dueDatePillsFlickable) {
@@ -2917,22 +2934,22 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Style.space(4)
 
-                        // Due date chip (deadline indicator)
+                        // Due date chip (deadline indicator - squircle ticket, primary weight)
                         Ui.Chip {
                           id: dueBadge
-                          visible: Boolean(itemRow.modelData.dueDate)
+                          visible: itemRow.dueDateState.valid && itemRow.formattedDueDate.length > 0
                           anchors.verticalCenter: parent.verticalCenter
                           variant: "time"
-                          iconText: itemRow.isOverdueTask ? "󱫌" : "󰃭"
-                          text: TodoStore.formatDueDate(itemRow.modelData.dueDate)
-                          isOverdue: itemRow.isOverdueTask
-                          isDueToday: itemRow.isDueTodayTask
+                          iconText: itemRow.dueDateState.isOverdue ? "󱫌" : "󰃭"
+                          text: itemRow.formattedDueDate
+                          isOverdue: itemRow.dueDateState.isOverdue
+                          isDueToday: itemRow.dueDateState.isDueToday
                           isDone: itemRow.isDone
                           warningColor: root.warningColor
                           tooltipText: {
                             if (!itemRow.modelData.dueDate) return ""
                             var d = new Date(itemRow.modelData.dueDate)
-                            var prefix = itemRow.isOverdueTask ? "Overdue deadline: " : (itemRow.isDueTodayTask ? "Due today: " : "Deadline: ")
+                            var prefix = itemRow.dueDateState.isOverdue ? "Overdue deadline: " : (itemRow.dueDateState.isDueToday ? "Due today: " : "Deadline: ")
                             return prefix + (isNaN(d.getTime()) ? itemRow.modelData.dueDate : d.toLocaleString()) + "\nClick to configure due date"
                           }
                           maximumWidth: Style.space(120)
@@ -2948,24 +2965,23 @@ Item {
                           }
                         }
 
-                        // Reminder chip (scheduled alerts indicator)
+                        // Reminder chip (scheduled alerts indicator - softer pill, secondary weight)
                         Ui.Chip {
                           id: remBadge
-                          visible: Boolean(itemRow.modelData.reminder || (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0))
+                          visible: itemRow.reminderState.hasReminders && itemRow.formattedReminderText.length > 0
                           anchors.verticalCenter: parent.verticalCenter
                           variant: "time"
-                          iconText: "󰥔"
-                          text: TodoStore.formatReminderBadge(itemRow.modelData.reminders || itemRow.modelData.reminder)
-                          isOverdue: !itemRow.modelData.dueDate && itemRow.isOverdueTask
-                          isDueToday: !itemRow.modelData.dueDate && itemRow.isDueTodayTask
+                          cornerRadius: implicitHeight / 2
+                          isSecondaryWeight: true
+                          iconText: itemRow.reminderState.isFired ? "󰂛" : "󰥔"
+                          text: itemRow.formattedReminderText
+                          isOverdue: itemRow.reminderState.isOverdue
+                          isDueToday: itemRow.reminderState.isDueToday
+                          isMuted: itemRow.reminderState.isFired
                           isDone: itemRow.isDone
                           warningColor: root.warningColor
-                          tooltipText: {
-                            var rems = itemRow.modelData.reminders || []
-                            var count = rems.length || (itemRow.modelData.reminder ? 1 : 0)
-                            return count + " scheduled reminder" + (count === 1 ? "" : "s") + "\nClick to configure reminders"
-                          }
-                          maximumWidth: Style.space(110)
+                          tooltipText: TodoStore.formatReminderTooltip(itemRow.modelData)
+                          maximumWidth: Style.space(122)
                           fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
                           onClicked: {
                             root.savePendingNotes()

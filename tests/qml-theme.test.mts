@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawn } from "node:child_process";
-import { findOnPath, repoDir } from "./helpers/qml-test-utils.mts";
+import { findOnPath, isolateDesktopEnv, repoDir } from "./helpers/qml-test-utils.mts";
 
 test("ArdoiseIcon: warning color reads the theme's yellow and follows a live theme switch", async (t) => {
   const quickshellPath = findOnPath("quickshell");
@@ -83,12 +83,12 @@ ShellRoot {
 
     let out = "";
     child = spawn(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      env: {
+      env: isolateDesktopEnv(tmpDir, {
         ...process.env,
         HOME: tmpDir,
         QT_QPA_PLATFORMTHEME: process.env.WAYLAND_DISPLAY ? process.env.QT_QPA_PLATFORMTHEME : "",
         QT_QPA_PLATFORM: process.env.WAYLAND_DISPLAY ? undefined : "offscreen"
-      }
+      })
     });
     child.stdout?.on("data", (d) => { out += String(d); });
     child.stderr?.on("data", (d) => { out += String(d); });

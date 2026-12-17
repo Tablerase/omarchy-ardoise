@@ -29,6 +29,12 @@ const {
   getFilteredTodos,
   compareTasks,
   getSortedProfiles,
+  isList,
+  getEffectiveReminders,
+  isTaskDueToday,
+  getDueDateState,
+  getReminderChipState,
+  formatReminderTooltip,
   isOverdue,
   pendingReminders,
   formatReminder,
@@ -3100,6 +3106,185 @@ test("legacy schema normalization: converts single reminder to reminders array",
   assert.equal(normalized.reminders[0].notified, true);
   assert.equal(normalized.reminder, "2026-10-30T10:00:00.000Z");
   assert.equal(normalized.notified, true);
+
+  // Also migrate tasks where reminders is [] (empty array) while scalar reminder is populated
+  const desyncedRaw = {
+    id: 1000,
+    title: "Desynced reminder task",
+    reminders: [],
+    reminder: "2026-11-05T09:00:00.000Z",
+    notified: false
+  };
+  const fixed = normalizeTask(desyncedRaw);
+  assert.equal(fixed.reminders.length, 1);
+  assert.equal(fixed.reminders[0].time, "2026-11-05T09:00:00.000Z");
+  assert.equal(fixed.reminder, "2026-11-05T09:00:00.000Z");
+});
+
+test("formatReminder, formatDueDate & formatReminderBadge: explicit month names, compact overdue, and QVariantList sequences", () => {
+  const baseDate = new Date("2026-11-03T10:00:00.000Z");
+  const pastReminder = "2026-10-17T07:00:00.000Z";
+  const formatted = formatReminder(pastReminder, baseDate);
+  assert.ok(!formatted.startsWith("Due "), `Past reminder should not start with 'Due ', got: ${formatted}`);
+  assert.match(formatted, /^Oct 17 \d{2}:\d{2}$/);
+
+  const nextYearRem = "2027-01-15T14:30:00.000Z";
+  assert.match(formatReminder(nextYearRem, baseDate), /^Jan 15 2027 \d{2}:\d{2}$/);
+
+  // Compact overdue dueDate format never elides at 120px chip cap
+  const oldDue = new Date("2026-10-19T12:00:00.000Z").toISOString();
+  assert.equal(formatDueDate(oldDue, baseDate), "15d overdue");
+
+  // Simulate Qt6/QV4 QVariantList sequence where Array.isArray(seq) === false
+  const qmlSequence = {
+    length: 1,
+    0: { id: "rem_1792160854312_0", time: pastReminder, notified: true }
+  };
+  assert.equal(Array.isArray(qmlSequence), false);
+  assert.equal(isList(qmlSequence), true);
+
+  const badgeText = formatReminderBadge(qmlSequence, baseDate);
+  assert.equal(badgeText, formatted);
+  assert.ok(badgeText.length > 0, "formatReminderBadge must not return empty string for QVariantList sequence");
+
+  // Multi-item QVariantList sequence (picks next upcoming reminder)
+  const nextReminder = "2026-11-04T09:00:00.000Z";
+  const qmlMultiSequence = {
+    length: 2,
+    0: { id: "rem_1", time: pastReminder, notified: true },
+    1: { id: "rem_2", time: nextReminder, notified: false }
+  };
+  assert.equal(
+    formatReminderBadge(qmlMultiSequence, baseDate),
+    `${formatReminder(nextReminder, baseDate)} (+1)`
+  );
+
+  // All-past multi-reminder picks the most recent past timestamp + (+N) instead of vague "2 reminders"
+  const olderPast = "2026-10-10T07:00:00.000Z";
+  const allPastBadge = formatReminderBadge(
+    [
+      { id: "r1", time: olderPast, notified: true },
+      { id: "r2", time: pastReminder, notified: true }
+    ],
+    baseDate
+  );
+  assert.equal(allPastBadge, `${formatReminder(pastReminder, baseDate)} (+1)`);
+
+  // Task with QVariantList reminders in isOverdue and normalizeTask
+  const qmlTask = {
+    id: 1792160854312,
+    title: "Do building mechanic",
+    done: false,
+    dueDate: null,
+    reminders: qmlSequence,
+    reminder: pastReminder
+  };
+  assert.equal(isOverdue(qmlTask, baseDate.getTime()), true);
+  const normTask = normalizeTask(qmlTask);
+  assert.equal(normTask.reminders.length, 1);
+  assert.equal(normTask.reminders[0].time, pastReminder);
+});
+
+test("per-chip urgency isolation: getDueDateState, getReminderChipState, isTaskDueToday & formatReminderTooltip", () => {
+  const now = new Date(2026, 11, 17, 12, 0, 0); // Dec 17 2026 12:00 local
+  const todayLater = new Date(2026, 11, 17, 16, 0, 0).toISOString();
+  const nextWeek = new Date(2026, 11, 24, 18, 0, 0).toISOString();
+  const pastTime = new Date(2026, 11, 10, 9, 0, 0).toISOString();
+
+  // Task due next week with a reminder firing today:
+  // dueDate chip must stay upcoming (NOT falsely dueToday), while reminder chip IS dueToday!
+  const mixedTask = {
+    id: 1,
+    title: "Prep demo",
+    done: false,
+    dueDate: nextWeek,
+    reminders: [{ id: "r1", time: todayLater, notified: false }],
+    reminder: todayLater
+  };
+  const dueState = getDueDateState(mixedTask.dueDate, mixedTask.done, now);
+  assert.deepEqual(dueState, { valid: true, isOverdue: false, isDueToday: false, isUpcoming: true });
+
+  const remState = getReminderChipState(mixedTask, now);
+  assert.deepEqual(remState, { hasReminders: true, count: 1, isOverdue: false, isDueToday: true, isFired: false, isUpcoming: false });
+
+  // Task-level due-today follows dueDate precedence (so TaskCheck is not due-today when deadline is next week)
+  assert.equal(isTaskDueToday(mixedTask, now), false);
+
+  // Task with NO dueDate and a reminder today: task-level isTaskDueToday IS true
+  const remOnlyToday = {
+    id: 2,
+    title: "Call dentist",
+    done: false,
+    dueDate: null,
+    reminders: [
+      { id: "r_past", time: pastTime, notified: true },
+      { id: "r_today", time: todayLater, notified: false }
+    ]
+  };
+  assert.equal(getEffectiveReminders(remOnlyToday).length, 2);
+  assert.equal(getReminderChipState(remOnlyToday, now).isDueToday, true);
+
+  // Past notified reminder (no dueDate) resolves as isFired (muted), NOT overdue warning
+  const firedTask = {
+    id: 3,
+    title: "Fired alert",
+    done: false,
+    dueDate: null,
+    reminders: [{ id: "rf", time: pastTime, notified: true }],
+    reminder: pastTime
+  };
+  assert.deepEqual(getReminderChipState(firedTask, now), {
+    hasReminders: true,
+    count: 1,
+    isOverdue: false,
+    isDueToday: false,
+    isFired: true,
+    isUpcoming: false
+  });
+
+  // Past UNNOTIFIED reminder (no dueDate) resolves as isOverdue warning
+  const missedTask = {
+    id: 4,
+    title: "Missed alert",
+    done: false,
+    dueDate: null,
+    reminders: [{ id: "rm", time: pastTime, notified: false }],
+    reminder: pastTime
+  };
+  assert.deepEqual(getReminderChipState(missedTask, now), {
+    hasReminders: true,
+    count: 1,
+    isOverdue: true,
+    isDueToday: false,
+    isFired: false,
+    isUpcoming: false
+  });
+
+  // Past UNNOTIFIED reminder WITH an active dueDate resolves as isFired (muted) so it doesn't compete with deadline
+  const pastRemWithDue = {
+    id: 5,
+    title: "Has deadline",
+    done: false,
+    dueDate: nextWeek,
+    reminders: [{ id: "rm2", time: pastTime, notified: false }],
+    reminder: pastTime
+  };
+  assert.equal(getReminderChipState(pastRemWithDue, now).isFired, true);
+  assert.equal(getReminderChipState(pastRemWithDue, now).isOverdue, false);
+
+  // Invalid dueDate / reminder strings yield valid: false / hasReminders: false (never render blank chips)
+  assert.equal(getDueDateState("not-a-date", false, now).valid, false);
+  assert.equal(getReminderChipState({ id: 6, title: "Bad", done: false, reminder: "not-a-date" }, now).hasReminders, false);
+
+  // Tooltip details: single fired & multi mixed
+  const singleTip = formatReminderTooltip(firedTask, now);
+  assert.ok(singleTip.includes("Dec 10 09:00 (Fired)"), `Expected formatted fired tooltip, got: ${singleTip}`);
+  assert.ok(singleTip.includes("Click to configure reminders"));
+
+  const multiTip = formatReminderTooltip(remOnlyToday, now);
+  assert.ok(multiTip.includes("2 reminders:"), `Expected count header, got: ${multiTip}`);
+  assert.ok(multiTip.includes("(Fired)"));
+  assert.ok(multiTip.includes("(Scheduled)"));
 });
 
 

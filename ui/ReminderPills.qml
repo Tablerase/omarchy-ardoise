@@ -23,11 +23,19 @@ Item {
   property bool showCustomPill: true
   property string iconText: "󰥔"
   property var formatSelected: null
-  readonly property int activeRemindersCount: (root.reminders && Array.isArray(root.reminders)) ? root.reminders.length : 0
+  readonly property int activeRemindersCount: (root.reminders && typeof root.reminders === "object" && typeof root.reminders.length === "number") ? root.reminders.length : 0
   readonly property int effectiveActiveCount: root.activeRemindersCount > 0
     ? root.activeRemindersCount
     : (root.isCustomSelected ? 1 : 0)
-  readonly property bool isCustomSelected: root.hasReminder && !root.presets.some(function(p) { return p && p.value === root.selectedValue })
+  readonly property bool isCustomSelected: {
+    if (!root.hasReminder || root.activeRemindersCount > 0) return false
+    if (root.presets && typeof root.presets.length === "number") {
+      for (var i = 0; i < root.presets.length; i++) {
+        if (root.presets[i] && root.presets[i].value === root.selectedValue) return false
+      }
+    }
+    return true
+  }
 
   signal reminderSelected(string value, int index, int presetIndex)
   signal customSelected(int index)

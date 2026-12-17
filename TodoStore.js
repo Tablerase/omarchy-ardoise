@@ -506,6 +506,17 @@ function normalizeLocation(raw) {
 }
 
 /**
+ * Checks whether a value is a JS Array or a QML sequence (QVariantList).
+ * In Qt6/QV4, nested arrays on QML modelData/var properties become QV4::Sequence
+ * objects where Array.isArray() returns false but numeric .length and [i] indexing work.
+ * @param {any} val
+ * @returns {val is any[]}
+ */
+function isList(val) {
+  return Boolean(val && typeof val === "object" && typeof val.length === "number")
+}
+
+/**
  * Normalizes an arbitrary raw task object into a clean Schema v1 Task.
  * @param {any} raw
  * @returns {Task|null}
@@ -521,7 +532,7 @@ function normalizeTask(raw) {
   var repo = raw.repo ? String(raw.repo).trim() : null
   /** @type {string[]} */
   var tags = []
-  if (Array.isArray(raw.tags)) {
+  if (isList(raw.tags)) {
     for (var ti = 0; ti < raw.tags.length; ti++) {
       var cleanTag = cleanProfileName(raw.tags[ti])
       if (cleanTag && tags.indexOf(cleanTag) === -1) {
@@ -536,7 +547,7 @@ function normalizeTask(raw) {
   var dueDate = raw.dueDate ? String(raw.dueDate) : null
   /** @type {ReminderItem[]} */
   var reminders = []
-  if (Array.isArray(raw.reminders)) {
+  if (isList(raw.reminders) && raw.reminders.length > 0) {
     for (var ri = 0; ri < raw.reminders.length; ri++) {
       var rItem = raw.reminders[ri]
       if (rItem) {
@@ -577,7 +588,7 @@ function normalizeTask(raw) {
   var parentId = (raw.parentId !== undefined && raw.parentId !== null) ? (typeof raw.parentId === "number" ? raw.parentId : Number(raw.parentId) || null) : null
   /** @type {any[]} */
   var subtasks = []
-  if (Array.isArray(raw.subtasks)) {
+  if (isList(raw.subtasks)) {
     for (var si = 0; si < raw.subtasks.length; si++) {
       var st = raw.subtasks[si]
       if (st && typeof st === "object") {
@@ -653,7 +664,7 @@ function normalize(raw) {
   }
 
   // Legacy format: raw array of todos
-  if (Array.isArray(data)) {
+  if (isList(data)) {
     /** @type {Task[]} */
     var legacyTodos = []
     /** @type {Record<string, boolean>} */
@@ -683,7 +694,7 @@ function normalize(raw) {
   /** @type {Record<string, boolean>} */
   var seenProfiles = { "personal": true, "work": true, "all": true }
 
-  if (Array.isArray(data.profiles)) {
+  if (isList(data.profiles)) {
     for (var p = 0; p < data.profiles.length; p++) {
       var c = cleanProfileName(data.profiles[p])
       if (c && c !== "all" && !seenProfiles[c]) {
@@ -695,7 +706,7 @@ function normalize(raw) {
 
   /** @type {Task[]} */
   var todos = []
-  if (Array.isArray(data.todos)) {
+  if (isList(data.todos)) {
     for (var j = 0; j < data.todos.length; j++) {
       var task = normalizeTask(data.todos[j])
       if (task && task.title) {
@@ -714,7 +725,7 @@ function normalize(raw) {
 
   /** @type {Record<string, string>} */
   var profileIcons = {}
-  if (data.profileIcons && typeof data.profileIcons === "object" && !Array.isArray(data.profileIcons)) {
+  if (data.profileIcons && typeof data.profileIcons === "object" && !isList(data.profileIcons)) {
     for (var iconKey in data.profileIcons) {
       if (Object.prototype.hasOwnProperty.call(data.profileIcons, iconKey)) {
         var cleanKey = cleanProfileName(iconKey).toLowerCase()
@@ -728,7 +739,7 @@ function normalize(raw) {
 
   /** @type {string[]} */
   var recentIcons = []
-  if (Array.isArray(data.recentIcons)) {
+  if (isList(data.recentIcons)) {
     for (var ri = 0; ri < data.recentIcons.length; ri++) {
       var rGlyph = data.recentIcons[ri]
       if (typeof rGlyph === "string" && rGlyph.trim() && recentIcons.indexOf(rGlyph.trim()) === -1) {
@@ -1023,7 +1034,18 @@ function addTodo(store, rawTitle, description, explicitProfile, reminderTime, lo
   // Combine and deduplicate tags
   /** @type {string[]} */
   var tagList = []
-  var rawTags = (Array.isArray(explicitTags) ? explicitTags : []).concat(parsed.tags || [])
+  /** @type {string[]} */
+  var rawTags = []
+  if (isList(explicitTags)) {
+    for (var eti = 0; eti < explicitTags.length; eti++) {
+      rawTags.push(explicitTags[eti])
+    }
+  }
+  if (isList(parsed.tags)) {
+    for (var pti = 0; pti < parsed.tags.length; pti++) {
+      rawTags.push(parsed.tags[pti])
+    }
+  }
   for (var ti = 0; ti < rawTags.length; ti++) {
     var tg = cleanProfileName(rawTags[ti])
     if (tg && tagList.indexOf(tg) === -1) {
@@ -1039,7 +1061,7 @@ function addTodo(store, rawTitle, description, explicitProfile, reminderTime, lo
 
   /** @type {ReminderItem[]} */
   var reminders = []
-  if (Array.isArray(reminderTime)) {
+  if (isList(reminderTime)) {
     for (var rmi = 0; rmi < reminderTime.length; rmi++) {
       var itm = reminderTime[rmi]
       if (itm) {
@@ -1145,7 +1167,7 @@ function removeTodo(store, id) {
  * @returns {Task|null}
  */
 function getTaskById(store, id) {
-  if (!store || !Array.isArray(store.todos)) return null
+  if (!store || !isList(store.todos)) return null
   var idStr = String(id)
   for (var i = 0; i < store.todos.length; i++) {
     if (store.todos[i] && String(store.todos[i].id) === idStr) {
@@ -1197,9 +1219,17 @@ function updateTodo(store, id, fields) {
         if (s.profiles.indexOf(p) === -1) s.profiles.push(p)
       }
       if (fields.tags !== undefined) {
-        t.tags = Array.isArray(fields.tags)
-          ? fields.tags.map(function (tg) { return cleanProfileName(tg) }).filter(Boolean)
-          : []
+        if (isList(fields.tags)) {
+          /** @type {string[]} */
+          var cleanTags = []
+          for (var tgi = 0; tgi < fields.tags.length; tgi++) {
+            var ctg = cleanProfileName(fields.tags[tgi])
+            if (ctg && cleanTags.indexOf(ctg) === -1) cleanTags.push(ctg)
+          }
+          t.tags = cleanTags
+        } else {
+          t.tags = []
+        }
       }
       if (fields.location !== undefined) {
         var oldLocRepo = (t.location && t.location.repo) ? t.location.repo : null
@@ -1226,7 +1256,7 @@ function updateTodo(store, id, fields) {
       if (fields.done !== undefined) t.done = Boolean(fields.done)
       if (fields.dueDate !== undefined) t.dueDate = fields.dueDate ? String(fields.dueDate) : null
       if (fields.reminders !== undefined) {
-        if (Array.isArray(fields.reminders)) {
+        if (isList(fields.reminders)) {
           /** @type {ReminderItem[]} */
           var normRems = []
           for (var ri = 0; ri < fields.reminders.length; ri++) {
@@ -1273,14 +1303,14 @@ function updateTodo(store, id, fields) {
       }
       if (fields.notified !== undefined) {
         t.notified = Boolean(fields.notified)
-        if (Array.isArray(t.reminders)) {
+        if (isList(t.reminders)) {
           for (var rni = 0; rni < t.reminders.length; rni++) {
             t.reminders[rni].notified = t.notified
           }
         }
       }
       if (fields.parentId !== undefined) t.parentId = fields.parentId ? Number(fields.parentId) : null
-      if (fields.subtasks !== undefined && Array.isArray(fields.subtasks)) t.subtasks = fields.subtasks
+      if (fields.subtasks !== undefined && isList(fields.subtasks)) t.subtasks = fields.subtasks
       break
     }
   }
@@ -1294,7 +1324,7 @@ function updateTodo(store, id, fields) {
  * @returns {TodoStoreData}
  */
 function markTasksNotified(store, ids) {
-  if (!store || !Array.isArray(store.todos) || !Array.isArray(ids) || ids.length === 0) return store
+  if (!store || !isList(store.todos) || !isList(ids) || ids.length === 0) return store
   /** @type {Record<string, boolean>} */
   var idSet = {}
   for (var k = 0; k < ids.length; k++) {
@@ -1306,7 +1336,7 @@ function markTasksNotified(store, ids) {
     if (idSet[String(s.todos[i].id)]) {
       s.todos[i].notified = true
       s.todos[i].updatedAt = now
-      if (Array.isArray(s.todos[i].reminders)) {
+      if (isList(s.todos[i].reminders)) {
         for (var ri = 0; ri < s.todos[i].reminders.length; ri++) {
           var remT = new Date(s.todos[i].reminders[ri].time || "").getTime()
           if (!isNaN(remT) && remT <= now) {
@@ -1338,13 +1368,13 @@ function markTasksNotified(store, ids) {
  * @returns {TodoStoreData}
  */
 function addReminder(store, taskId, reminderTime, label) {
-  if (!store || !Array.isArray(store.todos) || !reminderTime) return store
+  if (!store || !isList(store.todos) || !reminderTime) return store
   var s = cloneStore(store)
   var now = Date.now()
   for (var i = 0; i < s.todos.length; i++) {
     if (String(s.todos[i].id) === String(taskId)) {
       var t = s.todos[i]
-      if (!Array.isArray(t.reminders)) t.reminders = []
+      if (!isList(t.reminders)) t.reminders = []
       if (t.reminders.length === 0 && t.reminder) {
         t.reminders.push({
           id: "rem_" + t.id + "_0",
@@ -1394,13 +1424,13 @@ function addReminder(store, taskId, reminderTime, label) {
  * @returns {TodoStoreData}
  */
 function removeReminder(store, taskId, reminderIdOrIndex) {
-  if (!store || !Array.isArray(store.todos)) return store
+  if (!store || !isList(store.todos)) return store
   var s = cloneStore(store)
   var now = Date.now()
   for (var i = 0; i < s.todos.length; i++) {
     if (String(s.todos[i].id) === String(taskId)) {
       var t = s.todos[i]
-      if (!Array.isArray(t.reminders)) break
+      if (!isList(t.reminders)) break
       /** @type {ReminderItem[]} */
       var filtered = []
       for (var r = 0; r < t.reminders.length; r++) {
@@ -1465,13 +1495,13 @@ function clearDueDate(store, taskId) {
  * @returns {TodoStoreData}
  */
 function markReminderNotified(store, taskId, reminderId) {
-  if (!store || !Array.isArray(store.todos)) return store
+  if (!store || !isList(store.todos)) return store
   var s = cloneStore(store)
   var now = Date.now()
   for (var i = 0; i < s.todos.length; i++) {
     if (String(s.todos[i].id) === String(taskId)) {
       var t = s.todos[i]
-      if (Array.isArray(t.reminders)) {
+      if (isList(t.reminders)) {
         var allNotif = true
         var nextActive = null
         for (var r = 0; r < t.reminders.length; r++) {
@@ -1605,7 +1635,7 @@ function clearCompleted(store, profileFilter) {
  * @returns {number}
  */
 function getPendingCount(store, profileFilter) {
-  if (!store || !Array.isArray(store.todos)) return 0
+  if (!store || !isList(store.todos)) return 0
   var count = 0
   for (var i = 0; i < store.todos.length; i++) {
     var t = store.todos[i]
@@ -1650,10 +1680,12 @@ function compareTasks(a, b) {
       var dTime = new Date(task.dueDate).getTime()
       if (!isNaN(dTime) && dTime > 0) return { time: dTime, isDueDate: true }
     }
-    if (Array.isArray(task.reminders) && task.reminders.length > 0) {
+    if (isList(task.reminders) && task.reminders.length > 0) {
       var minR = Infinity
       for (var r = 0; r < task.reminders.length; r++) {
-        var rt = new Date(task.reminders[r].time).getTime()
+        var rItem = task.reminders[r]
+        var rTimeStr = (rItem && typeof rItem === "object") ? rItem.time : String(rItem || "")
+        var rt = new Date(rTimeStr).getTime()
         if (!isNaN(rt) && rt < minR) minR = rt
       }
       if (minR !== Infinity) return { time: minR, isDueDate: false }
@@ -1705,8 +1737,12 @@ function compareTasks(a, b) {
  * @returns {Task[]}
  */
 function getFilteredTodos(store, profileFilter, tagFilter, repoFilter, searchFilter) {
-  if (!store || !Array.isArray(store.todos)) return []
-  var list = store.todos
+  if (!store || !isList(store.todos)) return []
+  /** @type {Task[]} */
+  var list = []
+  for (var li = 0; li < store.todos.length; li++) {
+    if (store.todos[li]) list.push(store.todos[li])
+  }
   var rawSearch = searchFilter ? String(searchFilter).trim() : ""
   var isHashSearch = rawSearch.charAt(0) === "#"
   if (profileFilter && profileFilter !== "all" && !isHashSearch) {
@@ -1718,7 +1754,11 @@ function getFilteredTodos(store, profileFilter, tagFilter, repoFilter, searchFil
   if (tagFilter && tagFilter !== "all") {
     var cleanTag = cleanProfileName(tagFilter)
     list = list.filter(function (t) {
-      return Array.isArray(t.tags) && t.tags.indexOf(cleanTag) !== -1
+      if (!isList(t.tags)) return false
+      for (var ti = 0; ti < t.tags.length; ti++) {
+        if (t.tags[ti] === cleanTag) return true
+      }
+      return false
     })
   }
   if (repoFilter && repoFilter !== "all") {
@@ -1736,14 +1776,24 @@ function getFilteredTodos(store, profileFilter, tagFilter, repoFilter, searchFil
       list = list.filter(function (t) {
         if (isHash && cleanQ) {
           var profMatch = Boolean(t.profile && cleanProfileName(t.profile).toLowerCase().includes(cleanQ))
-          var tagMatch = Boolean(Array.isArray(t.tags) && t.tags.some(function (tag) { return String(tag).toLowerCase().includes(cleanQ) }))
+          var tagMatch = false
+          if (isList(t.tags)) {
+            for (var tgi = 0; tgi < t.tags.length; tgi++) {
+              if (String(t.tags[tgi]).toLowerCase().includes(cleanQ)) { tagMatch = true; break }
+            }
+          }
           return profMatch || tagMatch
         }
         var q = rawQ.toLowerCase()
         var inTitle = Boolean(t.title && t.title.toLowerCase().includes(q))
         var inDesc = Boolean(t.description && t.description.toLowerCase().includes(q))
         var inRepo = Boolean((t.repo && t.repo.toLowerCase().includes(q)) || (t.location && t.location.repo && t.location.repo.toLowerCase().includes(q)))
-        var inTags = Boolean(Array.isArray(t.tags) && t.tags.some(function (tag) { return String(tag).toLowerCase().includes(q) }))
+        var inTags = false
+        if (isList(t.tags)) {
+          for (var tgj = 0; tgj < t.tags.length; tgj++) {
+            if (String(t.tags[tgj]).toLowerCase().includes(q)) { inTags = true; break }
+          }
+        }
         var inProf = Boolean(t.profile && cleanProfileName(t.profile).toLowerCase().includes(q))
         return inTitle || inDesc || inRepo || inTags || inProf
       })
@@ -2156,10 +2206,12 @@ function isOverdue(task, customNow) {
     var dueTime = new Date(task.dueDate).getTime()
     return !isNaN(dueTime) && dueTime < now
   }
-  if (Array.isArray(task.reminders) && task.reminders.length > 0) {
+  if (isList(task.reminders) && task.reminders.length > 0) {
     var earliest = Infinity
     for (var i = 0; i < task.reminders.length; i++) {
-      var rt = new Date(task.reminders[i].time).getTime()
+      var rItem = task.reminders[i]
+      var rTimeStr = (rItem && typeof rItem === "object") ? rItem.time : String(rItem || "")
+      var rt = new Date(rTimeStr).getTime()
       if (!isNaN(rt) && rt < earliest) earliest = rt
     }
     return earliest !== Infinity && earliest < now
@@ -2233,7 +2285,7 @@ function getTaskUrgencyBreakdown(store, customNow) {
     nextDueDiff: ""
   }
 
-  if (!store || !Array.isArray(store.todos)) return result
+  if (!store || !isList(store.todos)) return result
 
   var minOverdueTime = Infinity
   var minFutureTime = Infinity
@@ -2246,10 +2298,12 @@ function getTaskUrgencyBreakdown(store, customNow) {
     var time = NaN
     if (t.dueDate) {
       time = new Date(t.dueDate).getTime()
-    } else if (Array.isArray(t.reminders) && t.reminders.length > 0) {
+    } else if (isList(t.reminders) && t.reminders.length > 0) {
       var minR = Infinity
       for (var r = 0; r < t.reminders.length; r++) {
-        var rt = new Date(t.reminders[r].time).getTime()
+        var rItem = t.reminders[r]
+        var rTimeStr = (rItem && typeof rItem === "object") ? rItem.time : String(rItem || "")
+        var rt = new Date(rTimeStr).getTime()
         if (!isNaN(rt) && rt < minR) minR = rt
       }
       if (minR !== Infinity) time = minR
@@ -2379,7 +2433,7 @@ function getArdoiseIconState(store, customNow) {
  * @returns {Task[]}
  */
 function pendingReminders(store) {
-  if (!store || !Array.isArray(store.todos)) return []
+  if (!store || !isList(store.todos)) return []
   var now = Date.now()
   /** @type {Task[]} */
   var due = []
@@ -2387,7 +2441,7 @@ function pendingReminders(store) {
     var t = store.todos[i]
     if (t.done) continue
     var hasDueReminder = false
-    if (Array.isArray(t.reminders) && t.reminders.length > 0) {
+    if (isList(t.reminders) && t.reminders.length > 0) {
       for (var r = 0; r < t.reminders.length; r++) {
         var rem = t.reminders[r]
         if (!rem.notified) {
@@ -2413,16 +2467,25 @@ function pendingReminders(store) {
 
 /**
  * Formats a reminder ISO string into a friendly user-facing label.
+ * Uses explicit month names (MONTH_NAMES_SHORT) instead of toLocaleDateString(undefined, {...})
+ * so Qt6/QV4 never ignores Intl options or renders ambiguous numeric dates, and never
+ * prefixes reminders with "Due " (which is reserved for dueDate).
  * @param {string|null|undefined} reminderStr
+ * @param {Date|number|string} [baseDate]
  * @returns {string}
  */
-function formatReminder(reminderStr) {
+function formatReminder(reminderStr, baseDate) {
   if (!reminderStr) return ""
   var d = new Date(reminderStr)
   if (isNaN(d.getTime())) return ""
 
   var now = new Date()
-  var diff = d.getTime() - now.getTime()
+  if (baseDate instanceof Date && !isNaN(baseDate.getTime())) now = new Date(baseDate.getTime())
+  else if (typeof baseDate === "number" && !isNaN(baseDate)) now = new Date(baseDate)
+  else if (typeof baseDate === "string" && baseDate.length > 0) {
+    var pb = new Date(baseDate)
+    if (!isNaN(pb.getTime())) now = pb
+  }
 
   var timeStr = (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" +
     (d.getMinutes() < 10 ? "0" : "") + d.getMinutes()
@@ -2435,15 +2498,13 @@ function formatReminder(reminderStr) {
     return timeStr
   }
 
-  if (diff < 0) {
-    return "Due " + d.toLocaleDateString(undefined, { month: "short", day: "numeric" })
-  }
-
   if (isTomorrow) {
     return "Tomorrow " + timeStr
   }
 
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + timeStr
+  var monthName = MONTH_NAMES_SHORT[d.getMonth()] || "Month"
+  var yearSuffix = (d.getFullYear() !== now.getFullYear()) ? (" " + d.getFullYear()) : ""
+  return monthName + " " + d.getDate() + yearSuffix + " " + timeStr
 }
 
 /**
@@ -2485,8 +2546,7 @@ function formatDueDate(dueDateStr, baseDate) {
   }
   if (dayDiff < -1) {
     var overdueDays = Math.abs(dayDiff)
-    var mName = MONTH_NAMES_SHORT[d.getMonth()] || "Month"
-    return overdueDays + "d overdue (" + mName + " " + d.getDate() + ")"
+    return overdueDays + "d overdue"
   }
 
   var dayName = DAY_NAMES_SHORT[d.getDay()] || "Day"
@@ -2497,32 +2557,277 @@ function formatDueDate(dueDateStr, baseDate) {
 }
 
 /**
+ * Extracts normalized, valid-timestamp reminder entries from a task, supporting
+ * both native JS Arrays and Qt6/QV4 QVariantList sequences, plus legacy scalar `reminder`.
+ * @param {Task|null|undefined} task
+ * @returns {Array<{ id: string, time: string, notified: boolean, ms: number }>}
+ */
+function getEffectiveReminders(task) {
+  if (!task || typeof task !== "object") return []
+  /** @type {Array<{ id: string, time: string, notified: boolean, ms: number }>} */
+  var out = []
+  if (isList(task.reminders) && task.reminders.length > 0) {
+    for (var i = 0; i < task.reminders.length; i++) {
+      var item = task.reminders[i]
+      if (!item) continue
+      var timeStr = (typeof item === "object") ? (item.time ? String(item.time) : "") : String(item)
+      if (!timeStr) continue
+      var ms = new Date(timeStr).getTime()
+      if (isNaN(ms)) continue
+      out.push({
+        id: (typeof item === "object" && item.id) ? String(item.id) : ("rem_" + task.id + "_" + i),
+        time: timeStr,
+        notified: (typeof item === "object") ? Boolean(item.notified) : Boolean(task.notified),
+        ms: ms
+      })
+    }
+  } else if (task.reminder) {
+    var legacyStr = String(task.reminder)
+    var legacyMs = new Date(legacyStr).getTime()
+    if (!isNaN(legacyMs)) {
+      out.push({
+        id: "rem_" + task.id + "_0",
+        time: legacyStr,
+        notified: Boolean(task.notified),
+        ms: legacyMs
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * Checks whether a task is due today (not done, not overdue).
+ * Due date takes primary precedence (matching isOverdue & getTaskUrgencyBreakdown);
+ * only falls back to reminders[] / reminder when no dueDate is set.
+ * @param {Task|null|undefined} task
+ * @param {Date|number|string} [customNow]
+ * @returns {boolean}
+ */
+function isTaskDueToday(task, customNow) {
+  if (!task || task.done) return false
+  var now = new Date()
+  if (typeof customNow === "number" && !isNaN(customNow)) now = new Date(customNow)
+  else if (customNow instanceof Date && !isNaN(customNow.getTime())) now = new Date(customNow.getTime())
+  else if (typeof customNow === "string" && customNow.length > 0) {
+    var pn = new Date(customNow)
+    if (!isNaN(pn.getTime())) now = pn
+  }
+  var nowMs = now.getTime()
+  if (isOverdue(task, nowMs)) return false
+  var todayStr = now.toDateString()
+
+  if (task.dueDate) {
+    var dd = new Date(task.dueDate)
+    return !isNaN(dd.getTime()) && dd.toDateString() === todayStr
+  }
+
+  var rems = getEffectiveReminders(task)
+  for (var i = 0; i < rems.length; i++) {
+    if (new Date(rems[i].ms).toDateString() === todayStr) return true
+  }
+  return false
+}
+
+/**
+ * Resolves visual urgency state strictly for a task's dueDate chip,
+ * independent of any reminders on the same task.
+ * @param {string|null|undefined} dueDateStr
+ * @param {boolean} [done]
+ * @param {Date|number|string} [customNow]
+ * @returns {{ valid: boolean, isOverdue: boolean, isDueToday: boolean, isUpcoming: boolean }}
+ */
+function getDueDateState(dueDateStr, done, customNow) {
+  if (!dueDateStr) return { valid: false, isOverdue: false, isDueToday: false, isUpcoming: false }
+  var d = new Date(dueDateStr)
+  var ms = d.getTime()
+  if (isNaN(ms)) return { valid: false, isOverdue: false, isDueToday: false, isUpcoming: false }
+  if (done) return { valid: true, isOverdue: false, isDueToday: false, isUpcoming: false }
+
+  var now = new Date()
+  if (typeof customNow === "number" && !isNaN(customNow)) now = new Date(customNow)
+  else if (customNow instanceof Date && !isNaN(customNow.getTime())) now = new Date(customNow.getTime())
+  else if (typeof customNow === "string" && customNow.length > 0) {
+    var pn = new Date(customNow)
+    if (!isNaN(pn.getTime())) now = pn
+  }
+  var nowMs = now.getTime()
+  var isPast = ms < nowMs
+  var isToday = !isPast && d.toDateString() === now.toDateString()
+  return {
+    valid: true,
+    isOverdue: isPast,
+    isDueToday: isToday,
+    isUpcoming: !isPast && !isToday
+  }
+}
+
+/**
+ * Resolves visual state strictly for a task's reminder chip, independent of dueDate
+ * except that past reminders on tasks with an active dueDate (or any notified past reminder)
+ * resolve as `isFired` (muted) so they never compete visually with active deadlines.
+ * @param {Task|null|undefined} task
+ * @param {Date|number|string} [customNow]
+ * @returns {{ hasReminders: boolean, count: number, isOverdue: boolean, isDueToday: boolean, isFired: boolean, isUpcoming: boolean }}
+ */
+function getReminderChipState(task, customNow) {
+  var rems = getEffectiveReminders(task)
+  if (rems.length === 0) {
+    return { hasReminders: false, count: 0, isOverdue: false, isDueToday: false, isFired: false, isUpcoming: false }
+  }
+  if (task && task.done) {
+    return { hasReminders: true, count: rems.length, isOverdue: false, isDueToday: false, isFired: false, isUpcoming: false }
+  }
+
+  var now = new Date()
+  if (typeof customNow === "number" && !isNaN(customNow)) now = new Date(customNow)
+  else if (customNow instanceof Date && !isNaN(customNow.getTime())) now = new Date(customNow.getTime())
+  else if (typeof customNow === "string" && customNow.length > 0) {
+    var pn = new Date(customNow)
+    if (!isNaN(pn.getTime())) now = pn
+  }
+  var nowMs = now.getTime()
+  var todayStr = now.toDateString()
+
+  var hasFuture = false
+  var hasTodayFuture = false
+  var allNotified = true
+
+  for (var i = 0; i < rems.length; i++) {
+    var r = rems[i]
+    if (!r.notified) allNotified = false
+    if (r.ms >= nowMs) {
+      hasFuture = true
+      if (new Date(r.ms).toDateString() === todayStr) {
+        hasTodayFuture = true
+      }
+    }
+  }
+
+  if (hasFuture) {
+    return {
+      hasReminders: true,
+      count: rems.length,
+      isOverdue: false,
+      isDueToday: hasTodayFuture,
+      isFired: false,
+      isUpcoming: !hasTodayFuture
+    }
+  }
+
+  // All reminders are in the past: dim if already notified OR if task has a dueDate;
+  // only escalate to overdue warning when an unnotified past reminder stands alone.
+  var hasDueDate = Boolean(task && task.dueDate && !isNaN(new Date(task.dueDate).getTime()))
+  if (allNotified || hasDueDate) {
+    return {
+      hasReminders: true,
+      count: rems.length,
+      isOverdue: false,
+      isDueToday: false,
+      isFired: true,
+      isUpcoming: false
+    }
+  }
+
+  return {
+    hasReminders: true,
+    count: rems.length,
+    isOverdue: true,
+    isDueToday: false,
+    isFired: false,
+    isUpcoming: false
+  }
+}
+
+/**
+ * Formats a detailed tooltip listing every reminder's formatted timestamp and status
+ * (Scheduled / Fired / Past) for hover inspection on the panel row reminder chip.
+ * @param {Task|null|undefined} task
+ * @param {Date|number|string} [customNow]
+ * @returns {string}
+ */
+function formatReminderTooltip(task, customNow) {
+  var rems = getEffectiveReminders(task)
+  if (rems.length === 0) return ""
+
+  var now = new Date()
+  if (typeof customNow === "number" && !isNaN(customNow)) now = new Date(customNow)
+  else if (customNow instanceof Date && !isNaN(customNow.getTime())) now = new Date(customNow.getTime())
+  else if (typeof customNow === "string" && customNow.length > 0) {
+    var pn = new Date(customNow)
+    if (!isNaN(pn.getTime())) now = pn
+  }
+  var nowMs = now.getTime()
+
+  /**
+   * @param {{ time: string, notified: boolean, ms: number }} r
+   * @returns {string}
+   */
+  function describe(r) {
+    var label = formatReminder(r.time, now)
+    var status = r.ms >= nowMs ? "Scheduled" : (r.notified ? "Fired" : "Past")
+    return label + " (" + status + ")"
+  }
+
+  if (rems.length === 1) {
+    return "Reminder: " + describe(rems[0]) + "\nClick to configure reminders"
+  }
+
+  var lines = [rems.length + " reminders:"]
+  for (var i = 0; i < rems.length; i++) {
+    lines.push("• " + describe(rems[i]))
+  }
+  lines.push("Click to configure reminders")
+  return lines.join("\n")
+}
+
+/**
  * Formats reminder badge text for task row.
+ * Accepts native JS Arrays as well as QML QVariantList sequences (via isList).
  * @param {ReminderItem[]|string|null|undefined} reminders
  * @param {Date|number|string} [baseDate]
  * @returns {string}
  */
 function formatReminderBadge(reminders, baseDate) {
   if (!reminders) return ""
-  if (typeof reminders === "string") return formatReminder(reminders)
-  if (!Array.isArray(reminders) || reminders.length === 0) return ""
-  if (reminders.length === 1) return formatReminder(reminders[0].time)
+  if (typeof reminders === "string") return formatReminder(reminders, baseDate)
+  if (!isList(reminders) || reminders.length === 0) return ""
+  if (reminders.length === 1) {
+    var singleItem = reminders[0]
+    var singleTime = (singleItem && typeof singleItem === "object") ? singleItem.time : String(singleItem || "")
+    return formatReminder(singleTime, baseDate)
+  }
 
   var now = typeof baseDate === "number" ? baseDate : (baseDate instanceof Date ? baseDate.getTime() : Date.now())
-  var nextRem = null
+  var nextRemTime = null
   var minFuture = Infinity
+  var latestPastTime = null
+  var maxPast = -Infinity
+  var validCount = 0
   for (var i = 0; i < reminders.length; i++) {
-    var rt = new Date(reminders[i].time).getTime()
-    if (!isNaN(rt) && rt >= now && rt < minFuture) {
-      minFuture = rt
-      nextRem = reminders[i]
+    var rItem = reminders[i]
+    var rTime = (rItem && typeof rItem === "object") ? rItem.time : String(rItem || "")
+    var rt = new Date(rTime).getTime()
+    if (!isNaN(rt)) {
+      validCount++
+      if (rt >= now && rt < minFuture) {
+        minFuture = rt
+        nextRemTime = rTime
+      } else if (rt < now && rt > maxPast) {
+        maxPast = rt
+        latestPastTime = rTime
+      }
     }
   }
-  if (nextRem) {
-    var countOthers = reminders.length - 1
-    return formatReminder(nextRem.time) + " (+" + countOthers + ")"
+  if (validCount === 0) return ""
+  var countOthers = validCount - 1
+  if (nextRemTime) {
+    return countOthers > 0 ? (formatReminder(nextRemTime, baseDate) + " (+" + countOthers + ")") : formatReminder(nextRemTime, baseDate)
   }
-  return reminders.length + " reminders"
+  if (latestPastTime) {
+    return countOthers > 0 ? (formatReminder(latestPastTime, baseDate) + " (+" + countOthers + ")") : formatReminder(latestPastTime, baseDate)
+  }
+  return ""
 }
 
 /**
@@ -4184,6 +4489,12 @@ if (typeof module !== "undefined" && module.exports) {
     getFilteredTodos,
     compareTasks,
     getSortedProfiles,
+    isList,
+    getEffectiveReminders,
+    isTaskDueToday,
+    getDueDateState,
+    getReminderChipState,
+    formatReminderTooltip,
     isOverdue,
     pendingReminders,
     formatReminder,

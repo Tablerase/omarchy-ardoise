@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
-import { findOnPath, repoDir } from "./helpers/qml-test-utils.mts";
+import { findOnPath, isolateDesktopEnv, repoDir } from "./helpers/qml-test-utils.mts";
 
 // Both tests in this tier need the same three prerequisites: quickshell,
 // Omarchy's Commons/Ui modules, and a writable sandbox. Anything CI is
@@ -73,7 +73,7 @@ function runHarness(
   const qsResult = spawnSync(quickshellPath, ["-p", sandbox.tmpDir, "--no-color"], {
     encoding: "utf8",
     timeout: 20000,
-    env: {
+    env: isolateDesktopEnv(sandbox.tmpDir, {
       ...process.env,
       HOME: sandbox.tmpDir,
       ARDOISE_DATA_DIR: sandbox.dataDir,
@@ -83,7 +83,7 @@ function runHarness(
       DISPLAY: "",
       QT_QPA_PLATFORMTHEME: "",
       QT_QPA_PLATFORM: "offscreen"
-    }
+    })
   });
 
   const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
@@ -333,6 +333,224 @@ ShellRoot {
       pick(output, "expanded") || "",
       /^[2-9][0-9]*\/0\/0\/1$/,
       "expanded drawer must wrap the long title into several untruncated lines with the checkbox on the first line, leaving a short title on one line:\n" + output
+    );
+  } finally {
+    fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+  }
+});
+
+test("Quickshell Core (no compositor): due/reminder chips render distinct visual cues, non-empty text, and QVariantList-safe drawer pills", (t) => {
+  const env = requireShellEnv(t);
+  if (!env) return;
+
+  const sandbox = createSandbox(env.commonsDir, env.uiDir);
+  try {
+    const now = Date.now();
+    const iso = (ms: number) => new Date(ms).toISOString();
+    const todayLater = (() => {
+      const d = new Date(now);
+      // Pick a time safely later today (or 23:55 if late evening)
+      if (d.getHours() < 23) {
+        d.setMinutes(d.getMinutes() + 30);
+      } else {
+        d.setHours(23, 59, 0, 0);
+      }
+      return d.toISOString();
+    })();
+    const nextWeek = iso(now + 7 * 86400000);
+    const overdueDue = iso(now - 15 * 86400000);
+
+    seedStore(sandbox.dataDir, [
+      {
+        id: 1792160854312,
+        title: "Fired reminder task",
+        done: false,
+        profile: "personal",
+        dueDate: null,
+        reminders: [{ id: "rem_1792160854312_0", time: "2026-10-17T07:00:00.000Z", notified: true }],
+        reminder: "2026-10-17T07:00:00.000Z"
+      },
+      {
+        id: 2001,
+        title: "Desynced legacy reminder",
+        done: false,
+        profile: "personal",
+        dueDate: null,
+        reminders: [],
+        reminder: nextWeek
+      },
+      {
+        id: 2002,
+        title: "Overdue due date task",
+        done: false,
+        profile: "work",
+        dueDate: overdueDue,
+        reminders: [],
+        reminder: null
+      },
+      {
+        id: 2003,
+        title: "Future due with today reminder",
+        done: false,
+        profile: "work",
+        dueDate: nextWeek,
+        reminders: [{ id: "rem_2003_0", time: todayLater, notified: false }],
+        reminder: todayLater
+      }
+    ]);
+
+    const harnessQml = `
+import QtQuick
+import Quickshell
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    Plugin.Service { id: svc }
+    Plugin.BarWidget { id: barWidget }
+    Plugin.PanelContent { id: panelContent; barWidget: barWidget; width: 420 }
+
+    function walk(item, out) {
+        var kids = item.children
+        for (var i = 0; i < kids.length; i++) {
+            var k = kids[i]
+            if (!k) continue
+            out.push(k)
+            if (k.children) walk(k, out)
+        }
+        return out
+    }
+
+    function textChildOf(chip) {
+        var found = 0
+        for (var i = 0; i < chip.children.length; i++) {
+            var c = chip.children[i]
+            if (c && c.text !== undefined) {
+                found++
+                if (found === 2) return c
+            }
+        }
+        return null
+    }
+
+    Timer {
+        interval: 900
+        running: true
+        repeat: false
+        onTriggered: {
+            var all = walk(panelContent, [])
+            var firedInfo = "MISSING"
+            var legacyInfo = "MISSING"
+            var overdueDueInfo = "MISSING"
+            var futureDueInfo = "MISSING"
+            var todayRemInfo = "MISSING"
+            var emptyTimeChips = 0
+
+            for (var i = 0; i < all.length; i++) {
+                var item = all[i]
+                if (item.variant === "time" && item.visible) {
+                    var txt = String(item.text || "")
+                    if (txt.length === 0) emptyTimeChips++
+                    var tc = textChildOf(item)
+                    var trunc = tc ? (tc.truncated ? 1 : 0) : -1
+                    var bold = tc ? (tc.font.bold ? 1 : 0) : -1
+                    var summary = txt.replace(/\\s+/g, "_")
+                        + "|r=" + Math.round(item.radius)
+                        + "|ov=" + (item.isOverdue ? 1 : 0)
+                        + "|td=" + (item.isDueToday ? 1 : 0)
+                        + "|mu=" + (item.isMuted ? 1 : 0)
+                        + "|b=" + bold
+                        + "|tr=" + trunc
+                        + "|ic=" + item.iconText
+                    if (txt.indexOf("Oct 17") === 0) firedInfo = summary + "|tip=" + (String(item.tooltipText).indexOf("(Fired)") !== -1 ? 1 : 0)
+                    else if (txt.indexOf("15d overdue") === 0) overdueDueInfo = summary
+                    else if (item.iconText === "󰃭") futureDueInfo = summary
+                    else if (item.iconText === "󰥔" && item.isDueToday) todayRemInfo = summary
+                    else if (item.iconText === "󰥔" && !item.isDueToday && !item.isMuted) legacyInfo = summary
+                }
+            }
+            console.log("[TEST] emptyTimeChips=" + emptyTimeChips)
+            console.log("[TEST] firedInfo=" + firedInfo)
+            console.log("[TEST] legacyInfo=" + legacyInfo)
+            console.log("[TEST] overdueDueInfo=" + overdueDueInfo)
+            console.log("[TEST] futureDueInfo=" + futureDueInfo)
+            console.log("[TEST] todayRemInfo=" + todayRemInfo)
+            panelContent.expandedTaskId = 1792160854312
+        }
+    }
+
+    Timer {
+        interval: 1500
+        running: true
+        repeat: false
+        onTriggered: {
+            var all = walk(panelContent, [])
+            var remPillsCount = -1
+            var remPillsCustomSel = -1
+            for (var i = 0; i < all.length; i++) {
+                var item = all[i]
+                if (item.activeRemindersCount !== undefined && item.isCustomSelected !== undefined && item.iconText === "󰥔") {
+                    remPillsCount = item.activeRemindersCount
+                    remPillsCustomSel = item.isCustomSelected ? 1 : 0
+                }
+            }
+            console.log("[TEST] remPillsCount=" + remPillsCount)
+            console.log("[TEST] remPillsCustomSel=" + remPillsCustomSel)
+            console.log("[TEST] done=1")
+            Qt.exit(0)
+        }
+    }
+}
+`;
+    const output = runHarness(env.quickshellPath, sandbox, harnessQml);
+    assert.equal(pick(output, "done"), "1", "due/reminder chips harness did not complete:\n" + output);
+    assert.equal(pick(output, "emptyTimeChips"), "0", "No visible time chip may render empty text:\n" + output);
+
+    const firedInfo = pick(output, "firedInfo") || "";
+    assert.match(
+      firedInfo,
+      /^Oct_17_\d{2}:\d{2}\|r=9\|ov=0\|td=0\|mu=1\|b=0\|tr=0\|ic=󰂛\|tip=1$/,
+      "Fired reminder chip must render non-empty date/time pill with muted bell-off state and (Fired) tooltip, got: " + firedInfo
+    );
+
+    const legacyInfo = pick(output, "legacyInfo") || "";
+    assert.match(
+      legacyInfo,
+      /^[A-Z][a-z]{2}_\d{1,2}(?:_\d{4})?_\d{2}:\d{2}\|r=9\|ov=0\|td=0\|mu=0\|b=0\|tr=0\|ic=󰥔$/,
+      "Legacy reminders:[] + scalar reminder must render formatted pill chip (never empty), got: " + legacyInfo
+    );
+
+    const overdueDueInfo = pick(output, "overdueDueInfo") || "";
+    assert.equal(
+      overdueDueInfo,
+      "15d_overdue|r=4|ov=1|td=0|mu=0|b=1|tr=0|ic=󱫌",
+      "Overdue dueDate chip must render compact untruncated bold squircle warning ticket, got: " + overdueDueInfo
+    );
+
+    const futureDueInfo = pick(output, "futureDueInfo") || "";
+    assert.match(
+      futureDueInfo,
+      /\|r=4\|ov=0\|td=0\|mu=0\|b=1\|tr=0\|ic=󰃭$/,
+      "Future dueDate chip must NOT be falsely marked due-today when sibling reminder is today, got: " + futureDueInfo
+    );
+
+    const todayRemInfo = pick(output, "todayRemInfo") || "";
+    assert.match(
+      todayRemInfo,
+      /^\d{2}:\d{2}\|r=9\|ov=0\|td=1\|mu=0\|b=1\|tr=0\|ic=󰥔$/,
+      "Today's active reminder chip must render bold accent pill even when task has a future dueDate, got: " + todayRemInfo
+    );
+
+    assert.equal(
+      pick(output, "remPillsCount"),
+      "1",
+      "ReminderPills.activeRemindersCount must recognize QVariantList reminders array"
+    );
+    assert.equal(
+      pick(output, "remPillsCustomSel"),
+      "0",
+      "ReminderPills.isCustomSelected must be false when activeRemindersCount > 0 so single-mode pill is not duplicated"
     );
   } finally {
     fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });

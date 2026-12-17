@@ -58,7 +58,7 @@ Item {
     for (var i = 0; i < due.length; i++) {
       var task = due[i]
       var remsToProcess = []
-      if (Array.isArray(task.reminders) && task.reminders.length > 0) {
+      if (TodoStore.isList(task.reminders) && task.reminders.length > 0) {
         var nowMs = Date.now()
         for (var r = 0; r < task.reminders.length; r++) {
           var remItem = task.reminders[r]

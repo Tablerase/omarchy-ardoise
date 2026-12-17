@@ -46,6 +46,8 @@ Rectangle {
   property bool isOverdue: false
   property bool isDueToday: false
   property bool isDone: false
+  property bool isMuted: false
+  property bool isSecondaryWeight: false
   property color warningColor: "#df8e1d"
   property color accentColor: Color.accent
 
@@ -60,21 +62,22 @@ Rectangle {
   }
 
   readonly property color resolvedIconColor: {
-    if (isDone) return root.secondaryText
+    if (isDone || isMuted) return root.secondaryText
     if (variant === "time") {
       if (isOverdue) return root.warningColor
-      return root.accentColor
+      if (isDueToday) return root.accentColor
+      return Util.alpha(root.accentColor, 0.85)
     }
     if (variant === "location") return root.accentColor
     return (root.iconColor !== root.textColor) ? root.iconColor : root.textColor
   }
 
   readonly property color resolvedTextColor: {
-    if (isDone) return root.secondaryText
+    if (isDone || isMuted) return root.secondaryText
     if (variant === "time") {
       if (isOverdue) return root.warningColor
       if (isDueToday) return root.accentColor
-      return root.accentColor
+      return root.secondaryText
     }
     if (variant === "location") {
       return (root.textColor !== root.chipColor) ? root.textColor : root.secondaryText
@@ -83,14 +86,21 @@ Rectangle {
   }
 
   implicitHeight: Style.space(18)
-  implicitWidth: Math.min(maximumWidth, (iconLabel.visible ? (iconLabel.implicitWidth + Style.space(4)) : 0) + textLabel.implicitWidth + Style.space(14) + (removable ? Style.space(16) : 0))
+  implicitWidth: Math.min(
+    maximumWidth,
+    (root.effectiveIconText.length > 0 ? iconLabel.implicitWidth : 0)
+    + (root.effectiveIconText.length > 0 && root.text.length > 0 ? Style.space(4) : 0)
+    + (root.text.length > 0 ? textLabel.implicitWidth : 0)
+    + (root.text.length > 0 ? Style.space(14) : Style.space(12))
+    + (removable ? Style.space(16) : 0)
+  )
   width: implicitWidth
   height: implicitHeight
   radius: effectiveRadius
 
   color: {
-    if (isDone) {
-      return Util.alpha(root.secondaryText, 0.08)
+    if (isDone || isMuted) {
+      return chipHover.hovered ? Util.alpha(root.secondaryText, 0.14) : Util.alpha(root.secondaryText, 0.08)
     }
     if (variant === "time") {
       if (isOverdue) {
@@ -99,7 +109,7 @@ Rectangle {
       if (isDueToday) {
         return chipHover.hovered ? Util.alpha(root.accentColor, 0.22) : Util.alpha(root.accentColor, 0.14)
       }
-      return chipHover.hovered ? Util.alpha(root.accentColor, 0.15) : Util.alpha(root.accentColor, 0.08)
+      return chipHover.hovered ? Util.alpha(root.accentColor, 0.12) : Util.alpha(root.secondaryText, 0.08)
     }
     if (variant === "location") {
       return chipHover.hovered ? Util.alpha(root.accentColor, 0.15) : Color.menu.selectedBackground
@@ -108,8 +118,8 @@ Rectangle {
   }
 
   border.color: {
-    if (isDone) {
-      return Util.alpha(root.secondaryText, 0.2)
+    if (isDone || isMuted) {
+      return Util.alpha(root.secondaryText, chipHover.hovered ? 0.35 : 0.2)
     }
     if (variant === "time") {
       if (isOverdue) {
@@ -118,7 +128,7 @@ Rectangle {
       if (isDueToday) {
         return Util.alpha(root.accentColor, chipHover.hovered ? 0.7 : 0.4)
       }
-      return Util.alpha(root.accentColor, chipHover.hovered ? 0.45 : 0.22)
+      return chipHover.hovered ? Util.alpha(root.accentColor, 0.45) : Util.alpha(root.secondaryText, 0.28)
     }
     if (variant === "location") {
       return chipHover.hovered ? root.accentColor : Util.alpha(root.accentColor, 0.22)
@@ -126,7 +136,7 @@ Rectangle {
     return Util.alpha(root.chipColor, root.borderAlpha)
   }
 
-  border.width: (variant === "time" && (isOverdue || isDueToday)) ? 1.5 : 1
+  border.width: (variant === "time" && !isDone && !isMuted && (isOverdue || isDueToday)) ? 1.5 : 1
 
   Text {
     id: iconLabel
@@ -154,7 +164,9 @@ Rectangle {
     color: root.resolvedTextColor
     font.family: root.isMonospace ? "monospace" : root.fontFamily
     font.pixelSize: root.fontSize
-    font.bold: variant === "time" || (!root.isMonospace && variant !== "location")
+    font.bold: variant === "time"
+      ? (!root.isSecondaryWeight || (!root.isDone && !root.isMuted && (root.isOverdue || root.isDueToday)))
+      : (!root.isMonospace && variant !== "location")
     elide: Text.ElideRight
   }
 

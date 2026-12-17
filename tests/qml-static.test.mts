@@ -2213,4 +2213,54 @@ test("Unified ContextActionMenu: one-way selectionRequested binding, vim/Tab nav
   );
 });
 
+test("Due Date & Reminder Chip Visual Cues and QVariantList Safety Contracts", () => {
+  const chipQml = fs.readFileSync(path.join(repoDir, "ui", "Chip.qml"), "utf8");
+  const reminderPillsQml = fs.readFileSync(path.join(repoDir, "ui", "ReminderPills.qml"), "utf8");
+  const panelContent = fs.readFileSync(path.join(repoDir, "PanelContent.qml"), "utf8");
+
+  // Chip.qml must support isMuted & isSecondaryWeight, keep future 'time' text neutral (secondaryText),
+  // and compute implicitWidth from root properties (never child textLabel.visible, which causes binding loops).
+  assert.ok(
+    chipQml.includes("property bool isMuted: false") &&
+      chipQml.includes("property bool isSecondaryWeight: false") &&
+      chipQml.includes("root.effectiveIconText.length > 0") &&
+      chipQml.includes("root.text.length > 0 ? textLabel.implicitWidth : 0") &&
+      !chipQml.includes("textLabel.visible ? textLabel.implicitWidth"),
+    "Chip.qml must support isMuted/isSecondaryWeight and compute implicitWidth without child-visibility binding loops"
+  );
+
+  // PanelContent dueBadge & remBadge must resolve independent states, distinguish pill vs ticket shape,
+  // guard against empty reminders[] shadowing scalar reminder, and expose detailed reminder tooltips.
+  assert.ok(
+    panelContent.includes("TodoStore.getDueDateState(itemRow.modelData.dueDate, itemRow.isDone)") &&
+      panelContent.includes("TodoStore.getReminderChipState(itemRow.modelData)") &&
+      panelContent.includes("TodoStore.formatReminderTooltip(itemRow.modelData)") &&
+      panelContent.includes("TodoStore.isTaskDueToday(itemRow.modelData)") &&
+      panelContent.includes("(itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0)") &&
+      panelContent.includes("cornerRadius: implicitHeight / 2") &&
+      panelContent.includes("isSecondaryWeight: true") &&
+      panelContent.includes("isMuted: itemRow.reminderState.isFired") &&
+      panelContent.includes('itemRow.reminderState.isFired ? "󰂛" : "󰥔"'),
+    "PanelContent dueBadge and remBadge must use independent state helpers, pill vs ticket differentiation, and rich tooltips"
+  );
+
+  // ReminderPills must not rely on Array.isArray (fails on Qt6 QVariantList sequences)
+  assert.ok(
+    !reminderPillsQml.includes("Array.isArray(root.reminders)") &&
+      reminderPillsQml.includes('typeof root.reminders.length === "number"'),
+    "ReminderPills.qml must recognize Qt6 QVariantList sequences without Array.isArray"
+  );
+
+  // All Quickshell runtime test tiers must isolate desktop notifications/clipboard/D-Bus
+  // so running tests never pops real notifications on the developer's desktop.
+  for (const testFile of ["qml-core.test.mts", "qml-windowed.test.mts", "qml-theme.test.mts"]) {
+    const content = fs.readFileSync(path.join(repoDir, "tests", testFile), "utf8");
+    assert.ok(
+      content.includes("isolateDesktopEnv("),
+      `${testFile} must wrap Quickshell child env with isolateDesktopEnv() to prevent live desktop notification leaks`
+    );
+  }
+});
+
+
 

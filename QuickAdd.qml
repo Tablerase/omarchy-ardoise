@@ -303,8 +303,16 @@ Item {
     dueDatePresetIndex = (dueDatePresetIndex + step + count) % count
   }
 
+  function copyList(val) {
+    var out = []
+    if (TodoStore.isList(val)) {
+      for (var i = 0; i < val.length; i++) out.push(val[i])
+    }
+    return out
+  }
+
   function cycleReminderPreset(step) {
-    var actCount = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.length : (root.selectedReminder ? 1 : 0)
+    var actCount = TodoStore.isList(root.selectedReminders) ? root.selectedReminders.length : (root.selectedReminder ? 1 : 0)
     var count = actCount + (root.reminderPresets ? root.reminderPresets.length : 0) + 1 + (actCount > 0 ? 1 : 0)
     if (count <= 0) return
     reminderPresetIndex = (reminderPresetIndex + step + count) % count
@@ -372,7 +380,7 @@ Item {
 
     var targetId = (payload && (payload.taskId !== undefined ? payload.taskId : (payload.mode === "edit" ? payload.id : null)))
     var targetTask = null
-    if (targetId !== null && targetId !== undefined && root.store && Array.isArray(root.store.todos)) {
+    if (targetId !== null && targetId !== undefined && root.store && TodoStore.isList(root.store.todos)) {
       for (var i = 0; i < root.store.todos.length; i++) {
         if (String(root.store.todos[i].id) === String(targetId)) {
           targetTask = root.store.todos[i]
@@ -384,7 +392,7 @@ Item {
     if (targetTask) {
       root.editingTaskId = targetTask.id
       root.editingTask = targetTask
-      root.editTags = Array.isArray(targetTask.tags) ? targetTask.tags.slice() : []
+      root.editTags = root.copyList(targetTask.tags)
       taskInput.text = targetTask.title || ""
       root.baseProfile = targetTask.profile || "personal"
       root.selectedProfile = root.baseProfile
@@ -413,8 +421,13 @@ Item {
         root.selectedDueDate = ""
         root.showDueDateOptions = false
       }
-      if (targetTask.reminders && targetTask.reminders.length > 0) {
-        root.selectedReminders = targetTask.reminders.map(function(r) { return (r && r.time) ? r.time : String(r); })
+      if (TodoStore.isList(targetTask.reminders) && targetTask.reminders.length > 0) {
+        var mappedRems = []
+        for (var rmIdx = 0; rmIdx < targetTask.reminders.length; rmIdx++) {
+          var rmItem = targetTask.reminders[rmIdx]
+          mappedRems.push((rmItem && rmItem.time) ? rmItem.time : String(rmItem))
+        }
+        root.selectedReminders = mappedRems
         root.selectedReminder = root.selectedReminders[0] || ""
         root.showReminderOptions = true
       } else if (targetTask.reminder) {
@@ -585,7 +598,7 @@ Item {
 
   onSelectedRemindersChanged: {
     if (root.opened && !root.isEditMode) {
-      root.draftReminders = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+      root.draftReminders = root.copyList(root.selectedReminders)
       root.draftReminder = root.draftReminders.length > 0 ? root.draftReminders[0] : ""
     }
   }
@@ -823,10 +836,10 @@ Item {
 
         if (event.key === Qt.Key_Delete || event.text === "x") {
           if (root.focusSection === "reminders") {
-            var activeRemCount = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.length : 0
+            var activeRemCount = TodoStore.isList(root.selectedReminders) ? root.selectedReminders.length : 0
             if (activeRemCount > 0 && root.reminderPresetIndex < activeRemCount) {
               event.accepted = true
-              var nextRemList = root.selectedReminders.slice()
+              var nextRemList = root.copyList(root.selectedReminders)
               nextRemList.splice(root.reminderPresetIndex, 1)
               root.selectedReminders = nextRemList
               root.selectedReminder = nextRemList[0] || ""
@@ -992,7 +1005,7 @@ Item {
               }
             }
           } else if (root.focusSection === "reminders") {
-            var actCountQA = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.length : (root.selectedReminder ? 1 : 0)
+            var actCountQA = TodoStore.isList(root.selectedReminders) ? root.selectedReminders.length : (root.selectedReminder ? 1 : 0)
             var presetsLenQA = root.reminderPresets ? root.reminderPresets.length : 0
             if (actCountQA > 0 && root.reminderPresetIndex < actCountQA) {
               var selIso = (root.selectedReminders && root.selectedReminders[root.reminderPresetIndex]) ? root.selectedReminders[root.reminderPresetIndex] : root.selectedReminder
@@ -1002,7 +1015,7 @@ Item {
               var freshValQA = (typeof TodoStore.computePresetReminder === "function")
                 ? TodoStore.computePresetReminder(pIdxQA)
                 : root.reminderPresets[pIdxQA].value
-              var nextListQA = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+              var nextListQA = root.copyList(root.selectedReminders)
               nextListQA.push(freshValQA)
               root.selectedReminders = nextListQA
               root.selectedReminder = nextListQA[0] || ""
@@ -1683,7 +1696,7 @@ Item {
             iconText: "󰥔"
             fadeColor: Color.menu.background
             presets: root.reminderPresets
-            reminders: (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.map(function(t, i) { return { id: String(i), time: t }; }) : []
+            reminders: root.copyList(root.selectedReminders).map(function(t, i) { return { id: String(i), time: t }; })
             selectedValue: root.selectedReminder
             hasReminder: Boolean((root.selectedReminders && root.selectedReminders.length > 0) || root.selectedReminder)
             focusedIndex: root.reminderPresetIndex
@@ -1692,7 +1705,7 @@ Item {
               var freshVal = (typeof TodoStore !== "undefined" && typeof TodoStore.computePresetReminder === "function" && typeof pIdx === "number")
                 ? TodoStore.computePresetReminder(pIdx)
                 : val
-              var nextList = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+              var nextList = root.copyList(root.selectedReminders)
               nextList.push(freshVal)
               root.selectedReminders = nextList
               root.selectedReminder = nextList[0] || ""
@@ -1701,7 +1714,7 @@ Item {
               if (reminderPicker) reminderPicker.open("")
             }
             onRemoveReminderRequested: function(remId, idx) {
-              var nextList = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+              var nextList = root.copyList(root.selectedReminders)
               var rIdx = Number(remId)
               if (!isNaN(rIdx) && rIdx >= 0 && rIdx < nextList.length) {
                 nextList.splice(rIdx, 1)
@@ -2160,7 +2173,7 @@ Item {
       id: reminderPicker
       anchors.fill: parent
       onReminderConfirmed: function(iso) {
-        var nextList = (root.selectedReminders && Array.isArray(root.selectedReminders)) ? root.selectedReminders.slice() : []
+        var nextList = root.copyList(root.selectedReminders)
         nextList.push(iso)
         root.selectedReminders = nextList
         root.selectedReminder = nextList[0] || ""

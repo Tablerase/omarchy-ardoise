@@ -11,6 +11,18 @@
 // =============================================================================
 
 /**
+ * Checks whether a value is a JS Array or a Qt6/QV4 QVariantList sequence.
+ * In Qt6's QV4 engine, QML `property var` arrays become `QV4::Sequence` objects
+ * where `typeof seq === "object"` and `typeof seq.length === "number"`, but
+ * `Array.isArray(seq)` returns `false`.
+ * @param {any} val
+ * @returns {boolean}
+ */
+function isList(val) {
+  return Boolean(val && typeof val === "object" && typeof val.length === "number");
+}
+
+/**
  * Strips the owner/organization prefix from a git repository string for compact display.
  * Example: "Tablerase/omarchy-ardoise" -> "omarchy-ardoise"
  * @param {string|null|undefined} repo
@@ -615,7 +627,7 @@ function handleMove(root, dx, dy, TodoStore) {
           }
           return;
         } else if (root.expandedSubSection === "reminders") {
-          var hasMultiRemsMove = Boolean(currentTask && Array.isArray(currentTask.reminders) && currentTask.reminders.length > 0);
+          var hasMultiRemsMove = Boolean(currentTask && isList(currentTask.reminders) && currentTask.reminders.length > 0);
           var activeRems = hasMultiRemsMove
             ? currentTask.reminders.length
             : (currentTask && currentTask.reminder ? 1 : 0);
@@ -635,7 +647,7 @@ function handleMove(root, dx, dy, TodoStore) {
           }
           return;
         } else if (root.expandedSubSection === "tags") {
-          var taskTags = (currentTask && Array.isArray(currentTask.tags)) ? currentTask.tags : [];
+          var taskTags = (currentTask && isList(currentTask.tags)) ? currentTask.tags : [];
           var maxTagIdx = Math.max(-1, taskTags.length - 1);
           root.expandedTagIndex = Math.max(-1, Math.min(maxTagIdx, (root.expandedTagIndex !== undefined ? root.expandedTagIndex : -1) + dx));
           return;
@@ -1065,7 +1077,7 @@ function handleActivate(root, TodoStore) {
               }
             }
           } else if (root.expandedSubSection === "reminders") {
-            var hasMultiRemsAct = Boolean(task && Array.isArray(task.reminders) && task.reminders.length > 0);
+            var hasMultiRemsAct = Boolean(task && isList(task.reminders) && task.reminders.length > 0);
             var activeCount = hasMultiRemsAct ? task.reminders.length : (task && task.reminder ? 1 : 0);
             var presetsLen = root.reminderPresets ? root.reminderPresets.length : 0;
             var isCustomSel = Boolean(task && task.reminder && !isPresetReminder(root.reminderPresets, task.reminder));
@@ -1152,7 +1164,7 @@ function handleActivate(root, TodoStore) {
           } else if (root.expandedSubSection === "tags") {
             if (root.expandedTagIndex === -1) {
               if (typeof root.openTaskSearch === "function") root.openTaskSearch(task.id, "tag");
-            } else if (Array.isArray(task.tags) && root.expandedTagIndex >= 0 && root.expandedTagIndex < task.tags.length) {
+            } else if (isList(task.tags) && root.expandedTagIndex >= 0 && root.expandedTagIndex < task.tags.length) {
               if (typeof root.removeTagFromTask === "function") {
                 root.removeTagFromTask(task.id, task.tags[root.expandedTagIndex]);
               }
@@ -1230,7 +1242,7 @@ function handleReturn(root, TodoStore) {
               }
             }
           } else if (root.expandedSubSection === "reminders") {
-            var hasMultiRemsRet = Boolean(task && Array.isArray(task.reminders) && task.reminders.length > 0);
+            var hasMultiRemsRet = Boolean(task && isList(task.reminders) && task.reminders.length > 0);
             var activeCountReturn = hasMultiRemsRet ? task.reminders.length : (task && task.reminder ? 1 : 0);
             var presetsLenReturn = root.reminderPresets ? root.reminderPresets.length : 0;
             var isCustomSelReturn = Boolean(task && task.reminder && !isPresetReminder(root.reminderPresets, task.reminder));
@@ -1317,7 +1329,7 @@ function handleReturn(root, TodoStore) {
           } else if (root.expandedSubSection === "tags") {
             if (root.expandedTagIndex === -1) {
               if (typeof root.openTaskSearch === "function") root.openTaskSearch(task.id, "tag");
-            } else if (Array.isArray(task.tags) && root.expandedTagIndex >= 0 && root.expandedTagIndex < task.tags.length) {
+            } else if (isList(task.tags) && root.expandedTagIndex >= 0 && root.expandedTagIndex < task.tags.length) {
               if (typeof root.removeTagFromTask === "function") {
                 root.removeTagFromTask(task.id, task.tags[root.expandedTagIndex]);
               }
@@ -1363,7 +1375,7 @@ function handleDelete(root, TodoStore) {
   if (root.focusSection === "tasks" && root.expandedTaskId && root.expandedSubSection === "tags" && root.expandedTagIndex >= 0) {
     if (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0) {
       var curTask = root.filteredTodos[root.cursorIndex];
-      if (curTask && Array.isArray(curTask.tags) && root.expandedTagIndex < curTask.tags.length) {
+      if (curTask && isList(curTask.tags) && root.expandedTagIndex < curTask.tags.length) {
         if (typeof root.removeTagFromTask === "function") {
           root.removeTagFromTask(curTask.id, curTask.tags[root.expandedTagIndex]);
           if (root.expandedTagIndex >= curTask.tags.length - 1) {
@@ -1377,7 +1389,7 @@ function handleDelete(root, TodoStore) {
   if (root.focusSection === "tasks" && root.expandedTaskId && root.expandedSubSection === "reminders") {
     if (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0) {
       var remTask = root.filteredTodos[root.cursorIndex];
-      var rems = (remTask && Array.isArray(remTask.reminders) && remTask.reminders.length > 0)
+      var rems = (remTask && isList(remTask.reminders) && remTask.reminders.length > 0)
         ? remTask.reminders
         : (remTask && remTask.reminder ? [{ id: "rem_" + remTask.id + "_0", time: remTask.reminder }] : []);
       if (root.expandedReminderIndex >= 0 && root.expandedReminderIndex < rems.length) {

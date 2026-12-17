@@ -86,3 +86,50 @@ export function findOnPath(bin: string): string | null {
   }
   return null;
 }
+
+/**
+ * Isolates a child Quickshell test process from the live desktop session so
+ * automated tests can NEVER pop real desktop notifications, launch editors,
+ * or clobber the user's clipboard.
+ *
+ * - Strips `DBUS_SESSION_BUS_ADDRESS` so D-Bus notification daemons are unreachable.
+ * - Shadows `notify-send`, `omarchy-notification-send`, `omarchy-launch-editor`,
+ *   and `wl-copy` with silent no-op stubs ahead of PATH.
+ * - Points `OMARCHY_PATH` at a stub directory containing a silent
+ *   `bin/omarchy-notification-send` (Commons/Ui are already symlinked into the sandbox).
+ */
+export function isolateDesktopEnv(
+  sandboxDir: string,
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv {
+  const stubBinDir = path.join(sandboxDir, "_test-bin");
+  const stubOmarchyBinDir = path.join(sandboxDir, "_test-omarchy", "bin");
+  fs.mkdirSync(stubBinDir, { recursive: true });
+  fs.mkdirSync(stubOmarchyBinDir, { recursive: true });
+
+  const writeStub = (dir: string, name: string, body: string) => {
+    const file = path.join(dir, name);
+    if (!fs.existsSync(file)) {
+      fs.writeFileSync(file, body, { mode: 0o755 });
+    }
+  };
+
+  const noop = "#!/bin/sh\nexit 0\n";
+  const drainStdin = "#!/bin/sh\ncat >/dev/null\nexit 0\n";
+  writeStub(stubBinDir, "notify-send", noop);
+  writeStub(stubBinDir, "omarchy-notification-send", noop);
+  writeStub(stubBinDir, "omarchy-launch-editor", noop);
+  writeStub(stubBinDir, "wl-copy", drainStdin);
+  writeStub(stubOmarchyBinDir, "omarchy-notification-send", noop);
+
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    PATH: stubBinDir + path.delimiter + (baseEnv.PATH || ""),
+    OMARCHY_PATH: path.join(sandboxDir, "_test-omarchy")
+  };
+  delete env.DBUS_SESSION_BUS_ADDRESS;
+  for (const key of Object.keys(env)) {
+    if (env[key] === undefined) delete env[key];
+  }
+  return env;
+}

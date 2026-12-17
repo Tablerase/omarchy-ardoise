@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
-import { findOnPath, repoDir } from "./helpers/qml-test-utils.mts";
+import { findOnPath, isolateDesktopEnv, repoDir } from "./helpers/qml-test-utils.mts";
 import { acquireWaylandSession, type WaylandTestSession } from "./helpers/headless-wayland.mts";
 
 let waylandSession: WaylandTestSession | null = null;
@@ -22,11 +22,9 @@ after(() => {
 });
 
 function buildQuickshellEnv(extra: Record<string, string | undefined>): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...(waylandSession?.env || {}), ...extra };
-  for (const key of Object.keys(env)) {
-    if (env[key] === undefined) delete env[key];
-  }
-  return env;
+  const merged: NodeJS.ProcessEnv = { ...process.env, ...(waylandSession?.env || {}), ...extra };
+  const sandboxDir = typeof merged.HOME === "string" && merged.HOME.length > 0 ? merged.HOME : os.tmpdir();
+  return isolateDesktopEnv(sandboxDir, merged);
 }
 
 test("Quickshell Headless Lifecycle [local-only]: QuickAdd, PanelContent, BarWidget, and Service instantiate and toggle without errors", (t) => {
