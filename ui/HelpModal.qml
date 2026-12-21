@@ -442,7 +442,7 @@ Rectangle {
     Flickable {
       id: helpFlickable
       width: parent.width
-      height: Math.max(Style.space(120), parent.height - y - Style.space(26))
+      height: Math.max(Style.space(120), parent.height - y - helpFooterSep.implicitHeight - helpFooterHint.implicitHeight - Style.space(16))
       contentWidth: width
       contentHeight: helpListCol.implicitHeight
       clip: true
@@ -773,7 +773,13 @@ Rectangle {
       }
     }
 
+    PanelSeparator {
+      id: helpFooterSep
+      width: parent.width
+    }
+
     Text {
+      id: helpFooterHint
       width: parent.width
       horizontalAlignment: Text.AlignHCenter
       text: "Press Esc or " + root.helpShortcutHint + " to close"

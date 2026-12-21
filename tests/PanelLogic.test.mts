@@ -1485,26 +1485,32 @@ test("Keybindings Invariant: exhaustive execution test for all 21 DEFAULT_BINDIN
     assert.equal(r.cursorIndex, 1, "prev_task remap F9");
   }
 
-  // 11. cycle_left (h, Left)
+  // 11. cycle_left (h, Left) — footer has 2 buttons (0: Clear, 1: Quick Add)
   {
-    const r = createMock({ focusSection: "footer", footerButtonIndex: 2 });
+    const r = createMock({ focusSection: "footer", footerButtonIndex: 1 });
     handleTextKey(r, "h", TodoStore);
-    assert.equal(r.footerButtonIndex, 1, "cycle_left default h");
+    assert.equal(r.footerButtonIndex, 0, "cycle_left default h");
+    handleTextKey(r, "Left", TodoStore);
+    assert.equal(r.footerButtonIndex, 0, "cycle_left clamps at 0");
+    r.footerButtonIndex = 1;
     handleTextKey(r, "Left", TodoStore);
     assert.equal(r.footerButtonIndex, 0, "cycle_left default Left");
-    r.footerButtonIndex = 2;
+    r.footerButtonIndex = 1;
     const c = resolveBindings({ cycle_left: "F9" });
     handleTextKey(r, "F9", TodoStore, c);
-    assert.equal(r.footerButtonIndex, 1, "cycle_left remap F9");
+    assert.equal(r.footerButtonIndex, 0, "cycle_left remap F9");
   }
 
-  // 12. cycle_right (l, Right)
+  // 12. cycle_right (l, Right) — footer has 2 buttons (0: Clear, 1: Quick Add)
   {
     const r = createMock({ focusSection: "footer", footerButtonIndex: 0 });
     handleTextKey(r, "l", TodoStore);
     assert.equal(r.footerButtonIndex, 1, "cycle_right default l");
     handleTextKey(r, "Right", TodoStore);
-    assert.equal(r.footerButtonIndex, 2, "cycle_right default Right");
+    assert.equal(r.footerButtonIndex, 1, "cycle_right clamps at 1");
+    r.footerButtonIndex = 0;
+    handleTextKey(r, "Right", TodoStore);
+    assert.equal(r.footerButtonIndex, 1, "cycle_right default Right");
     r.footerButtonIndex = 0;
     const c = resolveBindings({ cycle_right: "F9" });
     handleTextKey(r, "F9", TodoStore, c);

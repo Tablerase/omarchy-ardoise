@@ -538,6 +538,40 @@ ShellRoot {
                 return;
             }
 
+            // 5. Verify direct 'y' copy on task row triggers instant in-panel feedback & row flash (0ms)
+            panelContent.focusSection = "tasks";
+            panelContent.cursorIndex = 0;
+            panelContent.feedbackMessage = "";
+            panelContent.copiedTaskId = null;
+            var expectedCopyTask = panelContent.filteredTodos[0];
+            panelContent.handleTextKey("y");
+            if (!panelContent.feedbackMessage || panelContent.feedbackMessage.indexOf("Copied") === -1) {
+                console.error("[TEST FAIL] handleTextKey('y') failed to set instant in-panel feedbackMessage, got: " + panelContent.feedbackMessage);
+                Qt.exit(174);
+                return;
+            }
+            if (!expectedCopyTask || panelContent.copiedTaskId !== expectedCopyTask.id) {
+                console.error("[TEST FAIL] handleTextKey('y') failed to set copiedTaskId flash for task " + (expectedCopyTask ? expectedCopyTask.id : "null") + ", got: " + panelContent.copiedTaskId);
+                Qt.exit(175);
+                return;
+            }
+
+            // 6. Verify 2-button footer bounds (0: Clear, 1: Quick Add)
+            panelContent.focusSection = "footer";
+            panelContent.footerButtonIndex = 0;
+            panelContent.handleMove(1, 0);
+            if (panelContent.footerButtonIndex !== 1) {
+                console.error("[TEST FAIL] Footer right move should advance to index 1 (Quick Add), got: " + panelContent.footerButtonIndex);
+                Qt.exit(176);
+                return;
+            }
+            panelContent.handleMove(1, 0);
+            if (panelContent.footerButtonIndex !== 1) {
+                console.error("[TEST FAIL] Footer right move should clamp at index 1, got: " + panelContent.footerButtonIndex);
+                Qt.exit(177);
+                return;
+            }
+
             // Test moving UP at task 0 transitions focus into input field
             panelContent.focusSection = "tasks";
             panelContent.cursorIndex = 0;

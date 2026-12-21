@@ -44,15 +44,6 @@ Rectangle {
     root.feedbackIsError = Boolean(isError)
     root.feedbackIcon = customIcon ? customIcon : (isError ? "󰅖" : "󰄲")
     feedbackTimer.restart()
-    if (root.isOpen) {
-      Quickshell.execDetached([
-        "notify-send",
-        "-a", "Ardoise",
-        "-i", isError ? "dialog-information" : "edit-undo",
-        "Ardoise Git",
-        message
-      ])
-    }
   }
 
   Connections {
@@ -576,12 +567,16 @@ Rectangle {
         event.accepted = true
         if (root.syncFocusIndex === 0) {
           root.syncFocusIndex = 1
+        } else if (root.syncFocusIndex === 1 || root.syncFocusIndex === 2) {
+          root.syncFocusIndex = 3
         }
         return
       }
       if (event.key === Qt.Key_Up || (event.key === Qt.Key_K && !(event.modifiers & Qt.ShiftModifier)) || event.text === "k") {
         event.accepted = true
-        if (root.syncFocusIndex > 0) {
+        if (root.syncFocusIndex === 3) {
+          root.syncFocusIndex = 1
+        } else if (root.syncFocusIndex > 0) {
           root.syncFocusIndex = 0
         }
         return
@@ -993,7 +988,7 @@ Rectangle {
         Item {
           id: listContainer
           width: parent.width
-          height: parent.height - actionRow.implicitHeight - (snapshotSearchRow.visible ? snapshotSearchRow.implicitHeight + Style.space(6) : 0) - (previewBox.visible ? previewBox.height + Style.space(6) : 0) - (snapshotWarningBanner.visible ? snapshotWarningBanner.implicitHeight + Style.space(6) : 0) - Style.space(10)
+          height: Math.max(Style.space(80), parent.height - tab0FooterSep.implicitHeight - actionFooter.implicitHeight - (snapshotSearchRow.visible ? snapshotSearchRow.implicitHeight + Style.space(6) : 0) - (previewBox.visible ? previewBox.height + Style.space(6) : 0) - (snapshotWarningBanner.visible ? snapshotWarningBanner.implicitHeight + Style.space(6) : 0) - Style.space(18))
 
           ListView {
             id: snapshotList
@@ -1519,91 +1514,118 @@ Rectangle {
           }
         }
 
-        // Actions Row
-        Row {
-          id: actionRow
+        PanelSeparator {
+          id: tab0FooterSep
           width: parent.width
-          spacing: Style.space(8)
+        }
 
-          Button {
-            id: rollbackBtn
-            text: "Rollback"
-            enabled: Boolean(root.selectedSnapshot)
-            fontSize: Style.font.caption
-            bordered: true
-            hasCursor: (root.activeTab === 0) && (root.snapshotSection === "actions") && (root.actionButtonIndex === 0)
-            onClicked: {
-              if (root.selectedSnapshot && root.barWidget && typeof root.barWidget.rollbackToCommit === "function") {
-                root.barWidget.rollbackToCommit(root.selectedSnapshot.hash)
-                root.forceActiveFocus()
-              }
-            }
+        // Actions Footer (bounded feedback pill on right, never overflows)
+        Item {
+          id: actionFooter
+          width: parent.width
+          implicitHeight: Math.max(actionRow.implicitHeight, feedbackPill.implicitHeight)
 
-            HoverHandler { id: rollbackBtnHover }
-            ShortcutToolTip {
-              visible: rollbackBtnHover.hovered
-              description: "Rollback to snapshot"
-              shortcut: "r"
-              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-            }
-          }
-
-          Button {
-            id: recoverBtn
-            text: "Recover Deleted"
-            enabled: Boolean(root.selectedSnapshot)
-            fontSize: Style.font.caption
-            bordered: true
-            hasCursor: (root.activeTab === 0) && (root.snapshotSection === "actions") && (root.actionButtonIndex === 1)
-            onClicked: {
-              if (root.selectedSnapshot && root.barWidget && typeof root.barWidget.recoverFromCommit === "function") {
-                root.barWidget.recoverFromCommit(root.selectedSnapshot.hash)
-                root.forceActiveFocus()
-              }
-            }
-
-            HoverHandler { id: recoverBtnHover }
-            ShortcutToolTip {
-              visible: recoverBtnHover.hovered
-              description: "Recover deleted tasks from snapshot"
-              shortcut: "c"
-              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-            }
-          }
-
-          // Visual feedback pill for recovery and snapshot actions
-          Rectangle {
-            id: feedbackPill
-            visible: Boolean(root.feedbackMessage)
+          Row {
+            id: actionRow
+            anchors.left: parent.left
             anchors.verticalCenter: parent.verticalCenter
-            implicitHeight: feedbackContent.implicitHeight + Style.space(6)
-            implicitWidth: feedbackContent.implicitWidth + Style.space(14)
-            radius: Style.cornerRadius * 0.4
-            color: root.feedbackIsError ? Util.alpha(Color.urgent, 0.16) : Util.alpha(Color.accent, 0.16)
-            border.width: 1
-            border.color: root.feedbackIsError ? Util.alpha(Color.urgent, 0.45) : Util.alpha(Color.accent, 0.45)
+            spacing: Style.space(8)
 
-            Row {
-              id: feedbackContent
-              anchors.centerIn: parent
-              spacing: Style.space(6)
-
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.feedbackIcon
-                color: root.feedbackIsError ? Color.urgent : Color.accent
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: Style.font.caption * 0.95
+            Button {
+              id: rollbackBtn
+              iconText: "󰜉"
+              text: "Rollback"
+              enabled: Boolean(root.selectedSnapshot)
+              fontSize: Style.font.caption
+              bordered: true
+              hasCursor: (root.activeTab === 0) && (root.snapshotSection === "actions") && (root.actionButtonIndex === 0)
+              onClicked: {
+                if (root.selectedSnapshot && root.barWidget && typeof root.barWidget.rollbackToCommit === "function") {
+                  root.barWidget.rollbackToCommit(root.selectedSnapshot.hash)
+                  root.forceActiveFocus()
+                }
               }
 
-              Text {
-                id: feedbackText
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.feedbackMessage
-                color: root.feedbackIsError ? Color.urgent : Color.accent
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: Style.font.caption * 0.85
-                font.bold: true
+              HoverHandler { id: rollbackBtnHover }
+              ShortcutToolTip {
+                visible: rollbackBtnHover.hovered
+                description: "Rollback to snapshot"
+                shortcut: "r"
+                fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+              }
+            }
+
+            Button {
+              id: recoverBtn
+              iconText: "󰅍"
+              text: "Recover Deleted"
+              enabled: Boolean(root.selectedSnapshot)
+              fontSize: Style.font.caption
+              bordered: true
+              hasCursor: (root.activeTab === 0) && (root.snapshotSection === "actions") && (root.actionButtonIndex === 1)
+              onClicked: {
+                if (root.selectedSnapshot && root.barWidget && typeof root.barWidget.recoverFromCommit === "function") {
+                  root.barWidget.recoverFromCommit(root.selectedSnapshot.hash)
+                  root.forceActiveFocus()
+                }
+              }
+
+              HoverHandler { id: recoverBtnHover }
+              ShortcutToolTip {
+                visible: recoverBtnHover.hovered
+                description: "Recover deleted tasks from snapshot"
+                shortcut: "c"
+                fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+              }
+            }
+          }
+
+          // Visual feedback pill for recovery, rollback, and copy actions
+          Item {
+            id: feedbackSlot
+            anchors.left: actionRow.right
+            anchors.right: parent.right
+            anchors.leftMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            implicitHeight: feedbackPill.implicitHeight
+
+            Rectangle {
+              id: feedbackPill
+              visible: Boolean(root.feedbackMessage)
+              anchors.right: parent.right
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.min(parent.width, feedbackContent.implicitWidth + Style.space(14))
+              implicitHeight: feedbackContent.implicitHeight + Style.space(6)
+              radius: Style.cornerRadius * 0.4
+              color: root.feedbackIsError ? Util.alpha(Color.urgent, 0.16) : Util.alpha(Color.accent, 0.16)
+              border.width: 1
+              border.color: root.feedbackIsError ? Util.alpha(Color.urgent, 0.45) : Util.alpha(Color.accent, 0.45)
+
+              Row {
+                id: feedbackContent
+                anchors.centerIn: parent
+                spacing: Style.space(5)
+
+                Text {
+                  id: feedbackIconText
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.feedbackIcon
+                  color: root.feedbackIsError ? Color.urgent : Color.accent
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption * 0.95
+                }
+
+                Text {
+                  id: feedbackText
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Math.min(implicitWidth, Math.max(Style.space(20), feedbackSlot.width - feedbackIconText.implicitWidth - Style.space(22)))
+                  text: root.feedbackMessage
+                  color: root.feedbackIsError ? Color.urgent : Color.accent
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption * 0.85
+                  font.bold: true
+                  elide: Text.ElideRight
+                }
               }
             }
           }
@@ -1618,7 +1640,11 @@ Rectangle {
       height: parent.height - y - Style.space(8)
 
       Column {
-        anchors.fill: parent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.bottom: syncFooterColumn.top
+        anchors.bottomMargin: Style.space(8)
         spacing: Style.space(10)
 
         Text {
@@ -1723,7 +1749,8 @@ Rectangle {
 
           Button {
             id: autoCreateRemoteBtn
-            text: "󰊤 Create GitHub Repo"
+            iconText: "󰊤"
+            text: "Create GitHub Repo"
             fontSize: Style.font.caption
             bordered: true
             hasCursor: (root.activeTab === 1) && (root.syncFocusIndex === 1)
@@ -1746,6 +1773,7 @@ Rectangle {
 
           Button {
             id: saveRemoteBtn
+            iconText: "󰆓"
             text: "Save Remote"
             fontSize: Style.font.caption
             bordered: true
@@ -1764,66 +1792,6 @@ Rectangle {
               description: "Save remote repository URL"
               shortcut: "Enter"
               fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-            }
-          }
-
-          Button {
-            id: syncNowBtn
-            text: "Sync Now"
-            fontSize: Style.font.caption
-            bordered: true
-            hasCursor: (root.activeTab === 1) && (root.syncFocusIndex === 3)
-            onClicked: {
-              if (root.barWidget && typeof root.barWidget.syncWithRemote === "function") {
-                root.barWidget.syncWithRemote()
-                root.showFeedback("Syncing with remote...", false, "󰁯")
-              }
-              root.forceActiveFocus()
-            }
-
-            HoverHandler { id: syncNowHover }
-            ShortcutToolTip {
-              visible: syncNowHover.hovered
-              description: "Synchronize with remote repository"
-              shortcut: "Enter / s"
-              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-            }
-          }
-
-          // Visual feedback pill for remote and sync actions
-          Rectangle {
-            id: syncFeedbackPill
-            visible: Boolean(root.feedbackMessage)
-            anchors.verticalCenter: parent.verticalCenter
-            implicitHeight: syncFeedbackContent.implicitHeight + Style.space(6)
-            implicitWidth: syncFeedbackContent.implicitWidth + Style.space(14)
-            radius: Style.cornerRadius * 0.4
-            color: root.feedbackIsError ? Util.alpha(Color.urgent, 0.16) : Util.alpha(Color.accent, 0.16)
-            border.width: 1
-            border.color: root.feedbackIsError ? Util.alpha(Color.urgent, 0.45) : Util.alpha(Color.accent, 0.45)
-
-            Row {
-              id: syncFeedbackContent
-              anchors.centerIn: parent
-              spacing: Style.space(6)
-
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.feedbackIcon
-                color: root.feedbackIsError ? Color.urgent : Color.accent
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: Style.font.caption * 0.95
-              }
-
-              Text {
-                id: syncFeedbackText
-                anchors.verticalCenter: parent.verticalCenter
-                text: root.feedbackMessage
-                color: root.feedbackIsError ? Color.urgent : Color.accent
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: Style.font.caption * 0.85
-                font.bold: true
-              }
             }
           }
         }
@@ -1866,11 +1834,117 @@ Rectangle {
           }
         }
       }
+
+      // Tab 1 pinned bottom footer (matches Tab 0 and QuickAdd footer pattern)
+      Column {
+        id: syncFooterColumn
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        spacing: Style.space(6)
+
+        PanelSeparator { width: parent.width }
+
+        Item {
+          id: syncFooter
+          width: parent.width
+          implicitHeight: Math.max(syncNowBtn.implicitHeight, syncFeedbackPill.implicitHeight)
+
+          Item {
+            id: syncFeedbackSlot
+            anchors.left: parent.left
+            anchors.right: syncNowBtn.left
+            anchors.rightMargin: Style.space(8)
+            anchors.verticalCenter: parent.verticalCenter
+            implicitHeight: Math.max(syncFeedbackPill.implicitHeight, syncHintText.implicitHeight)
+
+            Rectangle {
+              id: syncFeedbackPill
+              visible: Boolean(root.feedbackMessage)
+              anchors.left: parent.left
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.min(parent.width, syncFeedbackContent.implicitWidth + Style.space(14))
+              implicitHeight: syncFeedbackContent.implicitHeight + Style.space(6)
+              radius: Style.cornerRadius * 0.4
+              color: root.feedbackIsError ? Util.alpha(Color.urgent, 0.16) : Util.alpha(Color.accent, 0.16)
+              border.width: 1
+              border.color: root.feedbackIsError ? Util.alpha(Color.urgent, 0.45) : Util.alpha(Color.accent, 0.45)
+
+              Row {
+                id: syncFeedbackContent
+                anchors.centerIn: parent
+                spacing: Style.space(5)
+
+                Text {
+                  id: syncFeedbackIcon
+                  anchors.verticalCenter: parent.verticalCenter
+                  text: root.feedbackIcon
+                  color: root.feedbackIsError ? Color.urgent : Color.accent
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption * 0.95
+                }
+
+                Text {
+                  id: syncFeedbackText
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: Math.min(implicitWidth, Math.max(Style.space(20), syncFeedbackSlot.width - syncFeedbackIcon.implicitWidth - Style.space(22)))
+                  text: root.feedbackMessage
+                  color: root.feedbackIsError ? Color.urgent : Color.accent
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption * 0.85
+                  font.bold: true
+                  elide: Text.ElideRight
+                }
+              }
+            }
+
+            Text {
+              id: syncHintText
+              visible: !root.feedbackMessage
+              anchors.verticalCenter: parent.verticalCenter
+              width: parent.width
+              text: "s sync  •  Tab nav  •  Esc close"
+              color: root.secondaryText
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption * 0.85
+              elide: Text.ElideRight
+            }
+          }
+
+          Button {
+            id: syncNowBtn
+            anchors.right: parent.right
+            anchors.verticalCenter: parent.verticalCenter
+            iconText: "󰁯"
+            text: "Sync Now"
+            fontSize: Style.font.caption
+            bordered: true
+            hasCursor: (root.activeTab === 1) && (root.syncFocusIndex === 3)
+            onClicked: {
+              if (root.barWidget && typeof root.barWidget.syncWithRemote === "function") {
+                root.barWidget.syncWithRemote()
+                root.showFeedback("Syncing with remote...", false, "󰁯")
+              }
+              root.forceActiveFocus()
+            }
+
+            HoverHandler { id: syncNowHover }
+            ShortcutToolTip {
+              visible: syncNowHover.hovered
+              description: "Synchronize with remote repository"
+              shortcut: "Enter / s"
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+            }
+          }
+        }
+      }
     }
   }
 
   property string pendingCopyHash: ""
+  property bool copyHashRestartPending: false
   property string pendingCopyTitle: ""
+  property bool copyTitleRestartPending: false
 
   Process {
     id: copyHashProc
@@ -1881,8 +1955,10 @@ Rectangle {
       copyHashProc.stdinEnabled = false
     }
     onExited: function(code) {
-      if (code === 0 && root.pendingCopyHash) {
-        root.showFeedback("Copied hash: " + root.pendingCopyHash.slice(0, 7), false, "󰅍")
+      if (root.copyHashRestartPending) {
+        root.copyHashRestartPending = false
+        copyHashProc.stdinEnabled = true
+        copyHashProc.running = true
       }
     }
   }
@@ -1891,11 +1967,15 @@ Rectangle {
     if (!hash) return
     Quickshell.clipboardText = String(hash)
     root.pendingCopyHash = String(hash)
+    root.showFeedback("Copied hash: " + root.pendingCopyHash.slice(0, 7), false, "󰅍")
     if (copyHashProc.running) {
+      root.copyHashRestartPending = true
       copyHashProc.running = false
+    } else {
+      root.copyHashRestartPending = false
+      copyHashProc.stdinEnabled = true
+      copyHashProc.running = true
     }
-    copyHashProc.stdinEnabled = true
-    copyHashProc.running = true
   }
 
   Process {
@@ -1907,8 +1987,10 @@ Rectangle {
       copyTitleProc.stdinEnabled = false
     }
     onExited: function(code) {
-      if (code === 0 && root.pendingCopyTitle) {
-        root.showFeedback("Copied: " + root.pendingCopyTitle.substring(0, 25), false, "󰅍")
+      if (root.copyTitleRestartPending) {
+        root.copyTitleRestartPending = false
+        copyTitleProc.stdinEnabled = true
+        copyTitleProc.running = true
       }
     }
   }
@@ -1917,11 +1999,15 @@ Rectangle {
     if (!title) return
     Quickshell.clipboardText = String(title)
     root.pendingCopyTitle = String(title)
+    root.showFeedback("Copied: " + root.pendingCopyTitle.substring(0, 25), false, "󰅍")
     if (copyTitleProc.running) {
+      root.copyTitleRestartPending = true
       copyTitleProc.running = false
+    } else {
+      root.copyTitleRestartPending = false
+      copyTitleProc.stdinEnabled = true
+      copyTitleProc.running = true
     }
-    copyTitleProc.stdinEnabled = true
-    copyTitleProc.running = true
   }
 
   GitContextMenu {

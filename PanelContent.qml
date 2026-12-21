@@ -562,6 +562,7 @@ Item {
   }
 
   function startClearHold() {
+    if (root.completedCount <= 0) return
     if (root.holdDuration <= 0) {
       root.clearCompleted(root.currentFilter)
       return
@@ -587,19 +588,12 @@ Item {
 
   function triggerFooterButton(idx) {
     if (idx === 0) {
+      if (root.completedCount <= 0) return
       if (root.holdDuration <= 0) root.clearCompleted(root.currentFilter)
       else root.startClearHold()
+    } else if (idx === 1) {
+      root.openQuickAdd()
     }
-    else if (idx === 1) root.openArchive()
-    else if (idx === 2) {
-      var curId = null
-      if (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0) {
-        var ct = root.filteredTodos[root.cursorIndex]
-        if (ct) curId = ct.id
-      }
-      root.openEditor(curId)
-    }
-    else if (idx === 3) root.openQuickAdd()
   }
 
   property var filteredTodos: []
@@ -946,6 +940,7 @@ Item {
   function clearCompleted(profile) {
     flushPendingCompletions()
     savePendingNotes()
+    var clearedCount = root.completedCount
     if (barWidget) {
       barWidget.clearCompleted(profile)
       if (barWidget.store) root.store = barWidget.store
@@ -959,6 +954,9 @@ Item {
     syncFilteredTodos()
     if (root.filteredTodos && root.cursorIndex >= root.filteredTodos.length) {
       root.cursorIndex = Math.max(0, root.filteredTodos.length - 1)
+    }
+    if (clearedCount > 0) {
+      root.showFeedback("Cleared " + clearedCount + " done", "󰃢")
     }
   }
 
@@ -1025,8 +1023,43 @@ Item {
     root.taskMenuIndex = 0
   }
 
+  property string feedbackMessage: ""
+  property string feedbackIcon: "󰅍"
+  property var copiedTaskId: null
+
+  Timer {
+    id: feedbackTimer
+    interval: 2200
+    repeat: false
+    onTriggered: {
+      root.feedbackMessage = ""
+    }
+  }
+
+  Timer {
+    id: copiedFlashTimer
+    interval: 320
+    repeat: false
+    onTriggered: {
+      root.copiedTaskId = null
+    }
+  }
+
+  function showFeedback(message, customIcon) {
+    if (!message) return
+    root.feedbackMessage = String(message)
+    root.feedbackIcon = customIcon || "󰅍"
+    feedbackTimer.restart()
+  }
+
+  function flashCopiedTask(taskId) {
+    if (taskId === undefined || taskId === null) return
+    root.copiedTaskId = taskId
+    copiedFlashTimer.restart()
+  }
+
   property string pendingClipboardText: ""
-  property string pendingClipboardLabel: ""
+  property bool clipboardRestartPending: false
 
   Process {
     id: clipboardProc
@@ -1037,28 +1070,36 @@ Item {
       clipboardProc.stdinEnabled = false
     }
     onExited: function(code) {
-      if (code === 0 && root.pendingClipboardLabel) {
-        Quickshell.execDetached(["notify-send", "-a", "Ardoise", "-i", "edit-copy", "Copied to clipboard", root.pendingClipboardLabel])
+      if (root.clipboardRestartPending) {
+        root.clipboardRestartPending = false
+        clipboardProc.stdinEnabled = true
+        clipboardProc.running = true
       }
     }
   }
 
-  function copyToClipboard(text, label) {
+  function copyToClipboard(text, label, taskId) {
     if (!text) return
     Quickshell.clipboardText = String(text)
     root.pendingClipboardText = String(text)
-    root.pendingClipboardLabel = label || ""
-    if (clipboardProc.running) {
-      clipboardProc.running = false
+    root.showFeedback(label || "Copied", "󰅍")
+    if (taskId !== undefined && taskId !== null) {
+      root.flashCopiedTask(taskId)
     }
-    clipboardProc.stdinEnabled = true
-    clipboardProc.running = true
+    if (clipboardProc.running) {
+      root.clipboardRestartPending = true
+      clipboardProc.running = false
+    } else {
+      root.clipboardRestartPending = false
+      clipboardProc.stdinEnabled = true
+      clipboardProc.running = true
+    }
   }
 
   function copySelectedTask() {
     var task = root.currentTask()
     if (!task) return
-    root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Task copied for LLM")
+    root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Copied for LLM", task.id)
   }
 
   function activateTaskMenuItem(actionId) {
@@ -1067,11 +1108,11 @@ Item {
     root.closeTaskMenu()
     if (!task || !id) return
     if (id === "copy_llm") {
-      root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Task copied for LLM")
+      root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Copied for LLM", task.id)
     } else if (id === "copy_title") {
-      root.copyToClipboard(TodoStore.capitalizeTitle(String(task.title || "")), "Title copied")
+      root.copyToClipboard(TodoStore.capitalizeTitle(String(task.title || "")), "Title copied", task.id)
     } else if (id === "copy_notes") {
-      root.copyToClipboard(String(task.description || ""), "Notes copied")
+      root.copyToClipboard(String(task.description || ""), "Notes copied", task.id)
     } else if (id === "open_codebase") {
       root.openCodebase(task)
     } else if (id === "edit_task") {
@@ -1303,6 +1344,51 @@ Item {
         }
 
         PanelActionButton {
+          id: archiveBtn
+          size: Style.space(26)
+          iconText: "󰋚"
+          fontSize: Style.font.subtitle
+          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          foreground: root.showArchiveModal ? Color.accent : Color.muted
+          hoverColor: Color.accent
+          tooltipText: ""
+          onClicked: root.openArchiveModal()
+
+          HoverHandler { id: archiveBtnHover }
+          Ui.ShortcutToolTip {
+            visible: archiveBtnHover.hovered
+            description: "Open Archive browser (restore completed tasks)"
+            shortcut: "d"
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          }
+        }
+
+        PanelActionButton {
+          id: gitBtn
+          size: Style.space(26)
+          iconText: "󰊢"
+          fontSize: Style.font.subtitle
+          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          foreground: root.showGitModal ? Color.accent : Color.muted
+          hoverColor: Color.accent
+          tooltipText: ""
+          onClicked: {
+            root.showGitModal = !root.showGitModal
+            if (!root.showGitModal) {
+              root.releaseFocus()
+            }
+          }
+
+          HoverHandler { id: gitBtnHover }
+          Ui.ShortcutToolTip {
+            visible: gitBtnHover.hovered
+            description: "Git Snapshots & Undo"
+            shortcut: "u"
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          }
+        }
+
+        PanelActionButton {
           id: helpBtn
           size: Style.space(26)
           iconText: "󰞋"
@@ -1337,31 +1423,6 @@ Item {
             radius: width / 2
             color: Color.accent
             visible: root.hasNewRelease && !root.dismissedReleaseBanner && !root.showKeyHelp
-          }
-        }
-
-        PanelActionButton {
-          id: gitBtn
-          size: Style.space(26)
-          iconText: "󰊢"
-          fontSize: Style.font.subtitle
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          foreground: root.showGitModal ? Color.accent : Color.muted
-          hoverColor: Color.accent
-          tooltipText: ""
-          onClicked: {
-            root.showGitModal = !root.showGitModal
-            if (!root.showGitModal) {
-              root.releaseFocus()
-            }
-          }
-
-          HoverHandler { id: gitBtnHover }
-          Ui.ShortcutToolTip {
-            visible: gitBtnHover.hovered
-            description: "Git Snapshots & Undo"
-            shortcut: "u"
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
           }
         }
 
@@ -2408,6 +2469,20 @@ Item {
                   }
                 }
               ]
+
+              Rectangle {
+                id: copyFlashOverlay
+                anchors.fill: parent
+                radius: itemRow.radius
+                color: Color.accent
+                opacity: (root.copiedTaskId === itemRow.modelData.id) ? 0.18 : 0.0
+                visible: opacity > 0
+                z: 0
+
+                Behavior on opacity {
+                  NumberAnimation { duration: 180; easing.type: Easing.OutQuad }
+                }
+              }
 
               Rectangle {
                 id: deleteTintOverlay
@@ -3642,91 +3717,108 @@ Item {
 
     PanelSeparator { width: parent.width }
 
-    // Footer quick actions
+    // Footer quick actions (consistent across all profile tabs)
     Item {
       id: footerContainer
       width: parent.width
-      implicitHeight: Math.max(footerLeft.implicitHeight, quickAddBtn.implicitHeight)
+      implicitHeight: Math.max(clearBtn.implicitHeight, quickAddBtn.implicitHeight)
 
-      readonly property bool wrapNeeded: {
-        var filterLabel = (root.currentFilter === "all") ? "Clear" : ("Clear #" + root.currentFilter)
-        var fullButtonsWidth = Style.space(288) + (filterLabel.length * Style.space(7.2))
-        return fullButtonsWidth > (parent.width - Style.space(12))
+      Ui.HoldActionButton {
+        id: clearBtn
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        iconText: "󰃢"
+        text: "Clear"
+        enabled: root.completedCount > 0
+        opacity: root.completedCount > 0 ? 1.0 : 0.45
+        fontSize: Style.font.caption
+        fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+        hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 0)
+        tooltipText: ""
+        holdDuration: root.holdDuration
+        chargeColor: Color.accent
+        onConfirmed: root.clearCompleted(root.currentFilter)
+
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+        HoverHandler { id: clearBtnHover }
+        Ui.ShortcutToolTip {
+          visible: clearBtnHover.hovered
+          description: root.completedCount === 0
+            ? "No completed tasks to clear"
+            : (root.currentFilter === "all"
+                ? "Hold to archive and clear completed tasks"
+                : ("Hold to archive and clear completed tasks in #" + root.currentFilter))
+          shortcut: "Hold c"
+          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+        }
       }
 
-      Row {
-        id: footerLeft
-        anchors.left: parent.left
+      // Middle slot: instant in-panel feedback pill (0ms) or subtle key hint
+      Item {
+        id: footerCenterSlot
+        anchors.left: clearBtn.right
         anchors.right: quickAddBtn.left
-        anchors.rightMargin: Style.space(6)
+        anchors.leftMargin: Style.space(8)
+        anchors.rightMargin: Style.space(8)
         anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(4)
-        clip: true
+        implicitHeight: Math.max(footerFeedbackPill.implicitHeight, footerHintText.implicitHeight)
 
-        Ui.HoldActionButton {
-          id: clearBtn
-          iconText: "󰃢"
-          text: footerContainer.wrapNeeded ? "" : (root.currentFilter === "all" ? "Clear" : ("Clear #" + root.currentFilter))
-          fontSize: Style.font.caption
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 0)
-          tooltipText: ""
-          holdDuration: root.holdDuration
-          chargeColor: Color.accent
-          onConfirmed: root.clearCompleted(root.currentFilter)
+        Rectangle {
+          id: footerFeedbackPill
+          visible: root.feedbackMessage.length > 0
+          anchors.centerIn: parent
+          width: Math.min(parent.width, footerFeedbackContent.implicitWidth + Style.space(14))
+          implicitHeight: footerFeedbackContent.implicitHeight + Style.space(6)
+          radius: Style.cornerRadius * 0.4
+          color: Util.alpha(Color.accent, 0.16)
+          border.width: 1
+          border.color: Util.alpha(Color.accent, 0.45)
 
-          HoverHandler { id: clearBtnHover }
-          Ui.ShortcutToolTip {
-            visible: clearBtnHover.hovered
-            description: root.currentFilter === "all" ? "Hold to archive and clear completed tasks" : ("Hold to archive and clear completed tasks in #" + root.currentFilter)
-            shortcut: "Hold c"
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          }
-        }
+          Row {
+            id: footerFeedbackContent
+            anchors.centerIn: parent
+            spacing: Style.space(5)
 
-        Button {
-          id: archiveBtn
-          iconText: "󰋚"
-          text: footerContainer.wrapNeeded ? "" : "Archive"
-          fontSize: Style.font.caption
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 1)
-          tooltipText: ""
-          onClicked: root.openArchiveModal()
-
-          HoverHandler { id: archiveBtnHover }
-          Ui.ShortcutToolTip {
-            visible: archiveBtnHover.hovered
-            description: "Open Archive browser (restore completed tasks)"
-            shortcut: "d"
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          }
-        }
-
-        Button {
-          id: editBtn
-          iconText: "󰏫"
-          text: footerContainer.wrapNeeded ? "" : "Edit"
-          fontSize: Style.font.caption
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 2)
-          tooltipText: ""
-          onClicked: {
-            var curId = null
-            if (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0) {
-              var ct = root.filteredTodos[root.cursorIndex]
-              if (ct) curId = ct.id
+            Text {
+              id: footerFeedbackIcon
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.feedbackIcon
+              color: Color.accent
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption * 0.95
             }
-            root.openEditor(curId)
-          }
 
-          HoverHandler { id: editBtnHover }
-          Ui.ShortcutToolTip {
-            visible: editBtnHover.hovered
-            description: (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0)
-              ? "Edit selected task in modal (e)"
-              : "Open todos.json in editor (e)"
-            shortcut: "e"
+            Text {
+              id: footerFeedbackText
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.min(implicitWidth, Math.max(Style.space(20), footerCenterSlot.width - footerFeedbackIcon.implicitWidth - Style.space(22)))
+              text: root.feedbackMessage
+              color: Color.accent
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption * 0.85
+              font.bold: true
+              elide: Text.ElideRight
+            }
+          }
+        }
+
+        Text {
+          id: footerHintText
+          visible: root.feedbackMessage.length === 0
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
+          text: "K options  •  y copy  •  ? help"
+          color: root.secondaryText
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.caption * 0.85
+          elide: Text.ElideRight
+
+          HoverHandler { id: footerHintHover }
+          PanelToolTip {
+            visible: footerHintHover.hovered && footerHintText.truncated
+            text: footerHintText.text
             fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
           }
         }
@@ -3737,10 +3829,10 @@ Item {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         iconText: "󰐕"
-        text: footerContainer.wrapNeeded ? "" : "Quick Add"
+        text: "Quick Add"
         fontSize: Style.font.caption
         fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-        hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 3)
+        hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 1)
         tooltipText: ""
         onClicked: root.openQuickAdd()
 

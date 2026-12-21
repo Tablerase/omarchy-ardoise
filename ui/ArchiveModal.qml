@@ -114,8 +114,39 @@ Rectangle {
     }
   }
 
+  property string feedbackMessage: ""
+  property string feedbackIcon: "󰅍"
+  property var copiedTaskId: null
+
+  Timer {
+    id: archiveFeedbackTimer
+    interval: 2200
+    repeat: false
+    onTriggered: root.feedbackMessage = ""
+  }
+
+  Timer {
+    id: archiveCopiedFlashTimer
+    interval: 320
+    repeat: false
+    onTriggered: root.copiedTaskId = null
+  }
+
+  function showFeedback(message, customIcon) {
+    if (!message) return
+    root.feedbackMessage = String(message)
+    root.feedbackIcon = customIcon || "󰅍"
+    archiveFeedbackTimer.restart()
+  }
+
+  function flashCopiedTask(taskId) {
+    if (taskId === undefined || taskId === null) return
+    root.copiedTaskId = taskId
+    archiveCopiedFlashTimer.restart()
+  }
+
   property string pendingClipboardText: ""
-  property string pendingClipboardLabel: ""
+  property bool clipboardRestartPending: false
 
   Process {
     id: archiveClipboardProc
@@ -126,28 +157,36 @@ Rectangle {
       archiveClipboardProc.stdinEnabled = false
     }
     onExited: function(code) {
-      if (code === 0 && root.pendingClipboardLabel) {
-        Quickshell.execDetached(["notify-send", "-a", "Ardoise", "-i", "edit-copy", "Copied to clipboard", root.pendingClipboardLabel])
+      if (root.clipboardRestartPending) {
+        root.clipboardRestartPending = false
+        archiveClipboardProc.stdinEnabled = true
+        archiveClipboardProc.running = true
       }
     }
   }
 
-  function copyToClipboard(text, label) {
+  function copyToClipboard(text, label, taskId) {
     if (!text) return
     Quickshell.clipboardText = String(text)
     root.pendingClipboardText = String(text)
-    root.pendingClipboardLabel = label || ""
-    if (archiveClipboardProc.running) {
-      archiveClipboardProc.running = false
+    root.showFeedback(label || "Copied", "󰅍")
+    if (taskId !== undefined && taskId !== null) {
+      root.flashCopiedTask(taskId)
     }
-    archiveClipboardProc.stdinEnabled = true
-    archiveClipboardProc.running = true
+    if (archiveClipboardProc.running) {
+      root.clipboardRestartPending = true
+      archiveClipboardProc.running = false
+    } else {
+      root.clipboardRestartPending = false
+      archiveClipboardProc.stdinEnabled = true
+      archiveClipboardProc.running = true
+    }
   }
 
   function copySelected() {
     var task = root.selectedTask
     if (!task) return
-    root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Task copied for LLM")
+    root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Copied for LLM", task.id)
   }
 
   function restoreSelected() {
@@ -163,6 +202,7 @@ Rectangle {
       if (root.selectedIndex >= root.filteredArchived.length) {
         root.selectedIndex = Math.max(0, root.filteredArchived.length - 1)
       }
+      root.showFeedback("Restored to active list", "󰄲")
       root.forceActiveFocus()
     }
   }
@@ -221,9 +261,9 @@ Rectangle {
     root.closeMenu()
     if (!task) return
     if (id === "restore") root.restoreSelected()
-    else if (id === "copy_llm") root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Task copied for LLM")
-    else if (id === "copy_title") root.copyToClipboard(TodoStore.capitalizeTitle(String(task.title || "")), "Title copied")
-    else if (id === "copy_notes") root.copyToClipboard(String(task.description || ""), "Notes copied")
+    else if (id === "copy_llm") root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Copied for LLM", task.id)
+    else if (id === "copy_title") root.copyToClipboard(TodoStore.capitalizeTitle(String(task.title || "")), "Title copied", task.id)
+    else if (id === "copy_notes") root.copyToClipboard(String(task.description || ""), "Notes copied", task.id)
     else if (id === "open_file") root.openRawFile()
     else if (id === "delete_permanent") root.purgeSelected()
   }
@@ -244,6 +284,7 @@ Rectangle {
       if (root.selectedIndex >= root.filteredArchived.length) {
         root.selectedIndex = Math.max(0, root.filteredArchived.length - 1)
       }
+      root.showFeedback("Deleted permanently", "󰅙")
       root.forceActiveFocus()
     }
   }
@@ -439,16 +480,26 @@ Rectangle {
         }
       }
 
-      Button {
+      PanelActionButton {
         id: closeBtn
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
-        iconText: "󰅙"
-        text: ""
-        fontSize: Style.font.caption
+        size: Style.space(26)
+        iconText: "󰅖"
+        fontSize: Style.font.subtitle
         fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-        tooltipText: "Close archive (Esc)"
+        foreground: root.secondaryText
+        hoverColor: root.bar ? root.bar.urgent : Color.urgent
+        tooltipText: ""
         onClicked: root.close()
+
+        HoverHandler { id: archiveCloseHover }
+        ShortcutToolTip {
+          visible: archiveCloseHover.hovered
+          description: "Close archive"
+          shortcut: "Esc"
+          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+        }
       }
     }
 
@@ -508,7 +559,7 @@ Rectangle {
     // Virtualized list: only visible delegates are instantiated.
     Item {
       width: parent.width
-      height: parent.height - y - actionRow.implicitHeight - Style.space(8)
+      height: Math.max(Style.space(80), parent.height - y - archiveFooterSep.implicitHeight - actionRow.implicitHeight - Style.space(16))
 
       ListView {
         id: archiveList
@@ -538,6 +589,20 @@ Rectangle {
             : (itemHover.containsMouse ? Color.menu.selectedBackground : "transparent")
           border.color: isSelected ? Color.accent : Color.menu.border
           border.width: isSelected ? 1.5 : 1
+
+          // Brief accent wash when this archived task is copied.
+          Rectangle {
+            anchors.fill: parent
+            radius: archiveItem.radius
+            color: Color.accent
+            opacity: (root.copiedTaskId === archiveItem.modelData.id) ? 0.18 : 0.0
+            visible: opacity > 0
+            z: 0
+
+            Behavior on opacity {
+              NumberAnimation { duration: 180; easing.type: Easing.OutQuad }
+            }
+          }
 
           // Hold-to-confirm permanent-delete charge, shown on the selected row.
           Rectangle {
@@ -662,19 +727,73 @@ Rectangle {
       }
     }
 
-    // Action hints
-    Row {
+    PanelSeparator {
+      id: archiveFooterSep
+      width: parent.width
+    }
+
+    // Footer: instant feedback pill (0ms) or keyboard action hints
+    Item {
       id: actionRow
       width: parent.width
-      spacing: Style.space(8)
+      implicitHeight: Math.max(archiveHintText.implicitHeight, archiveFeedbackPill.implicitHeight)
+
+      Rectangle {
+        id: archiveFeedbackPill
+        visible: root.feedbackMessage.length > 0
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        width: Math.min(parent.width, archiveFeedbackContent.implicitWidth + Style.space(14))
+        implicitHeight: archiveFeedbackContent.implicitHeight + Style.space(6)
+        radius: Style.cornerRadius * 0.4
+        color: Util.alpha(Color.accent, 0.16)
+        border.width: 1
+        border.color: Util.alpha(Color.accent, 0.45)
+
+        Row {
+          id: archiveFeedbackContent
+          anchors.centerIn: parent
+          spacing: Style.space(5)
+
+          Text {
+            id: archiveFeedbackIcon
+            anchors.verticalCenter: parent.verticalCenter
+            text: root.feedbackIcon
+            color: Color.accent
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.caption * 0.95
+          }
+
+          Text {
+            anchors.verticalCenter: parent.verticalCenter
+            width: Math.min(implicitWidth, Math.max(Style.space(20), actionRow.width - archiveFeedbackIcon.implicitWidth - Style.space(22)))
+            text: root.feedbackMessage
+            color: Color.accent
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.caption * 0.85
+            font.bold: true
+            elide: Text.ElideRight
+          }
+        }
+      }
 
       Text {
-        text: "K options  Enter restore  x hold delete  y copy  / filter"
+        id: archiveHintText
+        visible: root.feedbackMessage.length === 0
+        anchors.verticalCenter: parent.verticalCenter
+        width: parent.width
+        text: "K options  •  Enter restore  •  x hold delete  •  y copy  •  / filter"
         color: root.secondaryText
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
-        font.pixelSize: Style.font.caption * 0.8
+        font.pixelSize: Style.font.caption * 0.85
         elide: Text.ElideRight
-        width: parent.width
+
+        HoverHandler { id: archiveHintHover }
+        PanelToolTip {
+          visible: archiveHintHover.hovered && archiveHintText.truncated
+          text: archiveHintText.text
+          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+        }
       }
     }
   }

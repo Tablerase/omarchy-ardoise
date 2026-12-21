@@ -358,7 +358,7 @@ function getKeybindingsList(detectedPanelShortcut, detectedQuickAddShortcut, act
     { key: fmt("edit_title", "r / F2"), desc: "Edit title of selected task", category: "Task Actions" },
     { key: fmt("open_codebase", "o"), desc: "Open codebase in editor (if task has local path)", category: "Task Actions" },
     { key: fmt("task_menu", "K"), desc: "Open task context menu (copy, edit, open, delete)", category: "Task Actions" },
-    { key: fmt("open_editor", "e"), desc: "Open todos.json in editor (at task line if selected)", category: "Actions & Storage" },
+    { key: fmt("open_editor", "e"), desc: "Edit selected task in modal (or open todos.json)", category: "Actions & Storage" },
     { key: fmt("git_undo", "u"), desc: "Open Git Snapshots & Undo modal", category: "Actions & Storage" },
     { key: fmt("clear_completed", "c"), desc: "Archive and clear completed tasks in current profile (hold 800ms)", category: "Actions & Storage" },
     { key: fmt("open_archive", "d"), desc: "Open Archive browser (restore completed tasks)", category: "Actions & Storage" },
@@ -707,7 +707,7 @@ function handleMove(root, dx, dy, TodoStore) {
     }
   } else if (root.focusSection === "footer") {
     if (dx !== 0) {
-      root.footerButtonIndex = Math.max(0, Math.min(3, root.footerButtonIndex + dx));
+      root.footerButtonIndex = Math.max(0, Math.min(1, root.footerButtonIndex + dx));
     } else if (dy < 0) {
       if (root.filteredTodos.length > 0) {
         root.focusSection = "tasks";

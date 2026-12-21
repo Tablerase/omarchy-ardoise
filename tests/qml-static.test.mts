@@ -787,7 +787,6 @@ test("UI Tooltip Badges & Shortcut Parity: KeyBadge and ShortcutToolTip componen
     { id: "rowDeleteBtn", shortcut: "x" },
     { id: "clearBtn", shortcut: "c" },
     { id: "archiveBtn", shortcut: "d" },
-    { id: "editBtn", shortcut: "e" },
     { id: "quickAddBtn", shortcut: "A / " }
   ];
 
@@ -1241,7 +1240,7 @@ test("Hold-to-Confirm Deletion & Clear Integrity: HoldActionButton laser bar, ca
 
   // clearBtn is a HoldActionButton with its own laserBar via visualsEnabled
   assert.ok(
-    panelContent.includes("Ui.HoldActionButton {\n          id: clearBtn"),
+    /Ui\.HoldActionButton\s*\{\s*id:\s*clearBtn/.test(panelContent),
     "PanelContent must use HoldActionButton for clearBtn"
   );
   // Clear completed: laser bar, tint, and shake across all completed tasks targeted by clear
@@ -2136,12 +2135,13 @@ test("GitModal Action Wiring, Context Menu & Visual Feedback Invariants", () => 
       gitModal.includes("function onGitRollbackCompleted(hash, message, success)") &&
       gitModal.includes("function onGitSyncStatusChanged()") &&
       gitModal.includes("if (!root.barWidget || root.barWidget.isBackgroundSync || !root.isOpen) return") &&
-      gitModal.includes("if (root.isOpen) {") &&
+      gitModal.includes("if (!root.isOpen) return") &&
+      !gitModal.includes('"notify-send"') &&
       barWidget.includes("property bool isBackgroundSync: false") &&
       barWidget.includes("function syncWithRemote(silent)") &&
       barWidget.includes("root.isBackgroundSync = Boolean(silent)") &&
       barWidget.includes("function gitSync(): string { root.syncWithRemote(true); return \"ok\" }"),
-    "GitModal Connections must handle gitRecoverCompleted, gitRollbackCompleted, and gitSyncStatusChanged while suppressing notifications during background syncs or when closed"
+    "GitModal Connections must handle gitRecoverCompleted, gitRollbackCompleted, and gitSyncStatusChanged using in-panel feedback without notify-send while suppressing feedback during background syncs or when closed"
   );
 
   // 5. GitContextMenu Signal Handlers in GitModal
@@ -2261,6 +2261,90 @@ test("Due Date & Reminder Chip Visual Cues and QVariantList Safety Contracts", (
     );
   }
 });
+
+test("Footer Consistency & Instant In-Panel Copy Feedback Contracts", () => {
+  const panelContent = fs.readFileSync(path.join(repoDir, "PanelContent.qml"), "utf8");
+  const panelLogic = fs.readFileSync(path.join(repoDir, "PanelLogic.js"), "utf8");
+  const archiveModal = fs.readFileSync(path.join(repoDir, "ui", "ArchiveModal.qml"), "utf8");
+  const gitModal = fs.readFileSync(path.join(repoDir, "ui", "GitModal.qml"), "utf8");
+  const helpModal = fs.readFileSync(path.join(repoDir, "ui", "HelpModal.qml"), "utf8");
+  const holdActionButton = fs.readFileSync(path.join(repoDir, "ui", "HoldActionButton.qml"), "utf8");
+
+  // 1. PanelContent footer has fixed geometry across all profile tabs (no wrapNeeded, no editBtn, archiveBtn in header)
+  assert.ok(!panelContent.includes("wrapNeeded"), "PanelContent must not use wrapNeeded width-snapping heuristic");
+  assert.ok(!panelContent.includes("id: editBtn"), "PanelContent footer must not duplicate per-task editBtn");
+  assert.ok(!panelContent.includes('"Clear #"'), "clearBtn label must stay constant 'Clear' across profile tabs");
+
+  const headerMatch = panelContent.match(/id:\s*headerRightActions[\s\S]*?(?=\n\s*\/\/ Release highlight banner)/);
+  assert.ok(headerMatch, "PanelContent must declare headerRightActions");
+  assert.ok(
+    headerMatch[0].includes("id: searchBtn") &&
+      headerMatch[0].includes("id: archiveBtn") &&
+      headerMatch[0].includes("id: gitBtn") &&
+      headerMatch[0].includes("id: helpBtn") &&
+      headerMatch[0].includes("id: shortcutBtn"),
+    "headerRightActions must group Search, Archive, Git, Help, and Shortcut triggers together"
+  );
+
+  // 2. Footer has 2 buttons (0: Clear, 1: Quick Add) with disabled clearBtn when completedCount === 0
+  assert.ok(
+    panelContent.includes("enabled: root.completedCount > 0") &&
+      panelContent.includes("(root.footerButtonIndex === 0)") &&
+      panelContent.includes("(root.footerButtonIndex === 1)") &&
+      !panelContent.includes("(root.footerButtonIndex === 2)") &&
+      !panelContent.includes("(root.footerButtonIndex === 3)"),
+    "PanelContent footer must expose exactly 2 buttons (Clear=0, Quick Add=1) with Clear disabled when completedCount === 0"
+  );
+  assert.ok(
+    panelLogic.includes("Math.max(0, Math.min(1, root.footerButtonIndex + dx))"),
+    "PanelLogic must clamp footerButtonIndex to [0, 1]"
+  );
+  assert.ok(
+    holdActionButton.includes("if (!root.enabled) return") &&
+      holdActionButton.includes("enabled: root.enabled"),
+    "HoldActionButton must respect root.enabled in both startCharging() and MouseArea"
+  );
+
+  // 3. Instant 0ms in-panel copy feedback + queued wl-copy restart (no notify-send latency/dependency)
+  assert.ok(
+    panelContent.includes("id: footerFeedbackPill") &&
+      panelContent.includes("id: copyFlashOverlay") &&
+      panelContent.includes("property bool clipboardRestartPending: false") &&
+      panelContent.includes("root.showFeedback(") &&
+      !panelContent.includes('"notify-send"'),
+    "PanelContent must provide instant in-panel copy feedback with row flash, queued wl-copy restart, and no notify-send"
+  );
+  assert.ok(
+    archiveModal.includes("id: archiveFeedbackPill") &&
+      archiveModal.includes("id: archiveFooterSep") &&
+      archiveModal.includes("property bool clipboardRestartPending: false") &&
+      archiveModal.includes("root.showFeedback(") &&
+      !archiveModal.includes('"notify-send"'),
+    "ArchiveModal must provide instant in-panel copy feedback, footer PanelSeparator, queued wl-copy restart, and no notify-send"
+  );
+  assert.ok(
+    /PanelActionButton\s*\{\s*id:\s*closeBtn[\s\S]*?iconText:\s*"󰅖"/.test(archiveModal),
+    "ArchiveModal header closeBtn must use PanelActionButton with standard 󰅖 glyph"
+  );
+  assert.ok(
+    gitModal.includes("id: tab0FooterSep") &&
+      gitModal.includes("id: syncFooterColumn") &&
+      gitModal.includes('iconText: "󰜉"') &&
+      gitModal.includes('iconText: "󰅍"') &&
+      gitModal.includes('iconText: "󰊤"') &&
+      gitModal.includes('iconText: "󰆓"') &&
+      gitModal.includes('iconText: "󰁯"') &&
+      gitModal.includes("property bool copyHashRestartPending: false") &&
+      gitModal.includes("property bool copyTitleRestartPending: false") &&
+      !gitModal.includes('"notify-send"'),
+    "GitModal must frame both tabs with consistent icon-labeled footers, queued wl-copy restarts, and no notify-send"
+  );
+  assert.ok(
+    helpModal.includes("id: helpFooterSep"),
+    "HelpModal must frame its footer hint with a PanelSeparator"
+  );
+});
+
 
 
 

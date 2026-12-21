@@ -29,6 +29,7 @@ Button {
   signal confirmed()
 
   function startCharging() {
+    if (!root.enabled) return
     if (root.holdDuration <= 0) {
       internal.charged = true
       root.confirmed()
@@ -92,8 +93,9 @@ Button {
   // consumes press/release so `clicked` never fires.
   MouseArea {
     anchors.fill: parent
+    enabled: root.enabled
     hoverEnabled: false
-    cursorShape: Qt.PointingHandCursor
+    cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
     onPressed: root.startCharging()
     onReleased: root.stopCharging()
     onCanceled: root.stopCharging()
