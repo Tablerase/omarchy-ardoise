@@ -87,6 +87,10 @@ const {
   getTagCounts,
   invalidateTagCache,
   resolveDefaultProfile,
+  isSensitiveContextPath,
+  getContextKey,
+  normalizeContextProfiles,
+  recordContextProfile,
   CURRENT_RELEASE_VERSION,
   RELEASE_HIGHLIGHTS,
   getTutorialTasks,
@@ -2658,6 +2662,314 @@ test("resolveDefaultProfile: 3-tier resolution hierarchy (location > last used >
     resolveDefaultProfile(storeWithCandidate, { repo: "Unknown/mystery-repo", repoName: "mystery-repo" }),
     "work"
   );
+});
+
+test("contextProfiles MRU: persistence, archive survival, ancestor fallback, reassignment, pruning & mergeStores", () => {
+  // 1. addTodo with repo location records repo:<lowercased> key and survives clearing/archiving all tasks
+  let s = defaultStore();
+  s = addTodo(s, "Fix Herdr detection", "", "ardoise", null, {
+    repo: "Tablerase/omarchy-ardoise",
+    subpath: "tools",
+    localPath: "~/Work/tries/2026-09-21-omarchy-todo-plugin/tools"
+  });
+  assert.ok(s.contextProfiles && s.contextProfiles["repo:tablerase/omarchy-ardoise"]);
+  assert.equal(s.contextProfiles["repo:tablerase/omarchy-ardoise"].profile, "ardoise");
+  // Must NOT redundantly store local machine path when repo is present
+  assert.equal(Object.keys(s.contextProfiles).length, 1);
+
+  // Clear all tasks (simulating archiving everything for that repo)
+  const taskId = s.todos[0].id;
+  s = toggleTodo(s, taskId);
+  s = clearCompleted(s);
+  assert.equal(s.todos.length, 0);
+  // Even with 0 active tasks, contextProfiles MRU remembers "ardoise"
+  assert.equal(
+    resolveDefaultProfile(s, { repo: "Tablerase/omarchy-ardoise", localPath: "~/DifferentMachine/ardoise" }),
+    "ardoise"
+  );
+
+  // 2. addTodo with location=null (detached chip) does NOT overwrite workspace MRU
+  s = addTodo(s, "Buy milk", "", "personal", null, null);
+  assert.equal(
+    resolveDefaultProfile(s, { repo: "Tablerase/omarchy-ardoise" }),
+    "ardoise"
+  );
+  // Non-workspace (browser/Discord) still uses activeProfile ("personal")
+  assert.equal(resolveDefaultProfile(s, null), "personal");
+
+  // 3. Non-git workspace stores normalized root path (stripping subpath) and enables ancestor fallback
+  s = addTodo(s, "Update traefik", "", "selfhosted", null, {
+    repo: null,
+    subpath: "configs",
+    localPath: "~/Work/SelfHostedServices/configs"
+  });
+  assert.ok(s.contextProfiles["path:~/Work/SelfHostedServices"]);
+  assert.equal(s.contextProfiles["path:~/Work/SelfHostedServices"].profile, "selfhosted");
+  // Brand-new sub-repo under ~/Work/SelfHostedServices inherits parent folder profile via ancestor fallback
+  assert.equal(
+    resolveDefaultProfile(s, { repo: "Tablerase/brand-new-svc", localPath: "~/Work/SelfHostedServices/brand-new-svc" }),
+    "selfhosted"
+  );
+  // Explicit child repo mapping overrides parent folder mapping
+  s = addTodo(s, "Tweak portfolio CSS", "", "frontend", null, {
+    repo: "Tablerase/portfolio",
+    localPath: "~/Work/SelfHostedServices/portfolio"
+  });
+  assert.equal(
+    resolveDefaultProfile(s, { repo: "Tablerase/portfolio", localPath: "~/Work/SelfHostedServices/portfolio" }),
+    "frontend"
+  );
+
+  // 4. updateTodo profile reassignment updates MRU; toggling done / editing reminder does NOT
+  const portfolioTask = s.todos[0];
+  s = updateTodo(s, portfolioTask.id, { profile: "selfhosted" });
+  assert.equal(s.contextProfiles["repo:tablerase/portfolio"].profile, "selfhosted");
+  const tsAfterReassign = s.contextProfiles["repo:tablerase/portfolio"].updatedAt;
+  s = updateTodo(s, portfolioTask.id, { done: true });
+  assert.equal(s.contextProfiles["repo:tablerase/portfolio"].updatedAt, tsAfterReassign);
+
+  // 5. Tier 1b archiveStore fallback for legacy repos with no contextProfiles entry yet
+  const legacyStore = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "infra"],
+    todos: []
+  };
+  const archive = {
+    version: 1,
+    archived: [
+      {
+        id: 101,
+        title: "Old ansible task",
+        description: "",
+        profile: "infra",
+        location: { repo: "Tablerase/AnsibleServerConfig", localPath: "~/Work/Ansible" },
+        createdAt: 1000,
+        completedAt: 2000
+      }
+    ]
+  };
+  assert.equal(
+    resolveDefaultProfile(legacyStore, { repo: "tablerase/ansibleserverconfig" }, archive),
+    "infra"
+  );
+
+  // 6. Tier 1c folder basename match for non-git workspaces
+  const folderStore = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "resume"],
+    todos: []
+  };
+  assert.equal(
+    resolveDefaultProfile(folderStore, { repo: null, localPath: "~/Documents/Resume" }),
+    "resume"
+  );
+
+  // 7. Tier 2 falls back to latest workspace MRU for completely unrecognized workspace
+  const mruOnlyStore = normalize({
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "ardoise"],
+    todos: [],
+    contextProfiles: {
+      "repo:tablerase/older": { profile: "work", updatedAt: 1000 },
+      "repo:tablerase/newer": { profile: "ardoise", updatedAt: 5000 }
+    }
+  });
+  assert.equal(
+    resolveDefaultProfile(mruOnlyStore, { repo: "Unknown/brand-new-repo", localPath: "~/Work/brand-new" }),
+    "ardoise"
+  );
+
+  // 8. removeProfile prunes dangling contextProfiles entries
+  const pruned = removeProfile(s, "selfhosted");
+  assert.equal(pruned.contextProfiles["path:~/Work/SelfHostedServices"], undefined);
+  assert.equal(pruned.contextProfiles["repo:tablerase/portfolio"], undefined);
+  assert.ok(pruned.contextProfiles["repo:tablerase/omarchy-ardoise"]);
+
+  // 9. mergeStores resolves contextProfiles by latest updatedAt (local wins ties)
+  const localMerge = normalize({
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "ardoise"],
+    todos: [],
+    contextProfiles: {
+      "repo:tablerase/a": { profile: "work", updatedAt: 2000 },
+      "repo:tablerase/tie": { profile: "ardoise", updatedAt: 3000 },
+      "repo:tablerase/local-only": { profile: "work", updatedAt: 1000 }
+    }
+  });
+  const remoteMerge = normalize({
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "ardoise", "ops"],
+    todos: [],
+    contextProfiles: {
+      "repo:tablerase/a": { profile: "ops", updatedAt: 4000 },
+      "repo:tablerase/tie": { profile: "ops", updatedAt: 3000 },
+      "repo:tablerase/remote-only": { profile: "ops", updatedAt: 1500 }
+    }
+  });
+  const merged = mergeStores(localMerge, remoteMerge);
+  assert.equal(merged.contextProfiles["repo:tablerase/a"].profile, "ops");
+  assert.equal(merged.contextProfiles["repo:tablerase/tie"].profile, "ardoise");
+  assert.equal(merged.contextProfiles["repo:tablerase/local-only"].profile, "work");
+  assert.equal(merged.contextProfiles["repo:tablerase/remote-only"].profile, "ops");
+});
+
+test("contextProfiles security: blocks prototype pollution, sensitive paths, traversal, control chars & unbounded growth", () => {
+  // 1. Sensitive / system / home / traversal paths rejected
+  const blockedPaths = [
+    "",
+    "~",
+    "/",
+    "/etc",
+    "/etc/passwd",
+    "/tmp",
+    "/tmp/work",
+    "/root",
+    "/var/log",
+    "/proc/1",
+    "/home",
+    "/home/alice",
+    "/Users/bob",
+    "~/.ssh",
+    "~/.ssh/config",
+    "~/.gnupg",
+    "~/.aws",
+    "~/.password-store",
+    "~/.local/share/keyrings",
+    "~/.pki",
+    "~/.docker",
+    "~/.kube",
+    "~/.netrc",
+    "/home/alice/.ssh/keys",
+    "~/Work/../.ssh",
+    "~/Work/proj\x00evil",
+    "~/Work/proj\nevil"
+  ];
+  for (const p of blockedPaths) {
+    assert.equal(isSensitiveContextPath(p), true, `Expected sensitive/unsafe path to be rejected: ${JSON.stringify(p)}`);
+    assert.equal(getContextKey({ repo: null, localPath: p }), null, `getContextKey must return null for ${JSON.stringify(p)}`);
+  }
+  assert.equal(isSensitiveContextPath("~/Work/SelfHostedServices"), false);
+  assert.equal(isSensitiveContextPath("/home/alice/Work/my-app"), false);
+
+  // 2. Prototype pollution & unprefixed keys rejected by normalizeContextProfiles / normalize
+  const poisonedJson = JSON.parse(
+    '{"version":1,"activeProfile":"personal","profiles":["personal","work"],"todos":[],"contextProfiles":{"__proto__":{"profile":"evil","updatedAt":99999},"constructor":{"profile":"evil","updatedAt":99999},"prototype":{"profile":"evil","updatedAt":99999},"plainKey":{"profile":"work","updatedAt":100},"repo:owner/../escape":{"profile":"work","updatedAt":100},"path:~/.ssh":{"profile":"work","updatedAt":100},"path:~/Work/../.aws":{"profile":"work","updatedAt":100},"repo:ok/good":{"profile":"all","updatedAt":100},"repo:tablerase/valid":{"profile":"work","updatedAt":5000}}}'
+  );
+  const cleaned = normalize(poisonedJson);
+  assert.deepEqual(Object.keys(cleaned.contextProfiles || {}), ["repo:tablerase/valid"]);
+  assert.equal(({} as any).polluted, undefined);
+
+  // 3. Bounds enforcement: cap at 64 entries keeping newest updatedAt, reject oversized keys
+  const hugeMap: Record<string, { profile: string; updatedAt: number }> = {};
+  for (let i = 1; i <= 80; i++) {
+    hugeMap[`repo:org/repo-${String(i).padStart(2, "0")}`] = { profile: "work", updatedAt: i * 100 };
+  }
+  hugeMap[`repo:${"a".repeat(600)}`] = { profile: "work", updatedAt: 99999999 };
+  const capped = normalizeContextProfiles(hugeMap);
+  const cappedKeys = Object.keys(capped);
+  assert.equal(cappedKeys.length, 64);
+  assert.ok(capped["repo:org/repo-80"], "Newest entry must be kept");
+  assert.ok(capped["repo:org/repo-17"], "64th newest entry must be kept");
+  assert.equal(capped["repo:org/repo-16"], undefined, "Oldest entries beyond 64 must be evicted");
+  assert.equal(capped[`repo:${"a".repeat(600)}`], undefined, "Oversized key must be dropped");
+});
+
+test("contextProfiles zero-touch migration: auto-backfills pre-upgrade stores, survives immediate archive & mixed-version sync", () => {
+  // 1. Pre-upgrade v1 store (no contextProfiles field) auto-backfills on normalize()
+  const preUpgradeV1 = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "ardoise"],
+    todos: [
+      {
+        id: 1,
+        title: "Old ardoise task",
+        profile: "ardoise",
+        location: { repo: "Tablerase/omarchy-ardoise", localPath: "~/Work/ardoise" },
+        done: true,
+        createdAt: 1000,
+        updatedAt: 2000
+      },
+      {
+        id: 2,
+        title: "Sensitive path task",
+        profile: "work",
+        location: { repo: null, localPath: "~/.ssh" },
+        done: false,
+        createdAt: 3000,
+        updatedAt: 3000
+      }
+    ]
+  };
+  const migrated = normalize(preUpgradeV1);
+  assert.equal(migrated.version, 1, "Schema version stays 1 for seamless backward/forward compatibility");
+  assert.equal(migrated.contextProfiles["repo:tablerase/omarchy-ardoise"]?.profile, "ardoise");
+  assert.equal(migrated.contextProfiles["repo:tablerase/omarchy-ardoise"]?.updatedAt, 2000);
+  assert.equal(Object.keys(migrated.contextProfiles).length, 1, "Sensitive paths must not be backfilled");
+
+  // 2. Pre-upgrade store cleared/archived immediately (even without prior normalize) preserves MRU
+  const archivedRes = archiveCompleted(preUpgradeV1, "all", "");
+  assert.equal(archivedRes.clearedCount, 1);
+  assert.equal(
+    resolveDefaultProfile(archivedRes.updatedStore, { repo: "Tablerase/omarchy-ardoise" }),
+    "ardoise"
+  );
+
+  // 3. Explicit empty contextProfiles ({}) is respected and NOT re-seeded (e.g. after removeProfile)
+  const explicitlyCleared = normalize({
+    ...preUpgradeV1,
+    contextProfiles: {}
+  });
+  assert.deepEqual(explicitlyCleared.contextProfiles, {});
+
+  // 4. Legacy v0 array-only todos.json migrates cleanly with backfilled contextProfiles
+  const legacyV0 = [
+    {
+      id: 10,
+      title: "Legacy task",
+      profile: "work",
+      location: { repo: "Org/legacy-repo", localPath: "~/Work/legacy" },
+      done: false,
+      createdAt: 5000
+    }
+  ];
+  const migratedV0 = normalize(legacyV0);
+  assert.equal(migratedV0.contextProfiles["repo:org/legacy-repo"]?.profile, "work");
+
+  // 5. Mixed-version sync: new device merges with older remote store (no contextProfiles field)
+  const newLocal = normalize({
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "ardoise"],
+    todos: [],
+    contextProfiles: {
+      "repo:tablerase/omarchy-ardoise": { profile: "work", updatedAt: 1000 }
+    }
+  });
+  const oldRemote = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "ardoise"],
+    todos: [
+      {
+        id: 99,
+        title: "Newer remote task from older Ardoise",
+        profile: "ardoise",
+        location: { repo: "Tablerase/omarchy-ardoise", localPath: "~/Work/ardoise" },
+        done: false,
+        createdAt: 4000,
+        updatedAt: 4000
+      }
+    ]
+  };
+  const synced = mergeStores(newLocal, oldRemote);
+  assert.equal(synced.contextProfiles["repo:tablerase/omarchy-ardoise"]?.profile, "ardoise");
+  assert.equal(synced.contextProfiles["repo:tablerase/omarchy-ardoise"]?.updatedAt, 4000);
 });
 
 test("onboarding tutorial & release highlights: task catalog and keyboard invariants", () => {
