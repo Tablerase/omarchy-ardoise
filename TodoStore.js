@@ -68,6 +68,12 @@
  */
 
 /**
+ * @typedef {Object} ContextProfileEntry
+ * @property {string} profile - Last selected profile name for this workspace context
+ * @property {number} updatedAt - Epoch timestamp (ms) when this mapping was last used
+ */
+
+/**
  * @typedef {Object} TodoStoreData
  * @property {number} version - Schema version (always 1)
  * @property {string} activeProfile - Currently active profile
@@ -75,6 +81,7 @@
  * @property {Task[]} todos - Active tasks list
  * @property {Record<string, string>} [profileIcons] - Custom icon glyph mapping per profile name
  * @property {string[]} [recentIcons] - Most recently applied icon glyphs (capped to 18)
+ * @property {Record<string, ContextProfileEntry>} [contextProfiles] - Persisted MRU workspace-to-profile map (capped to 64)
  * @property {boolean} [tutorialSeeded] - Whether onboarding tasks were seeded
  * @property {string} [lastSeenVersion] - Last viewed release version
  */
@@ -681,7 +688,8 @@ function normalize(raw) {
       version: CURRENT_SCHEMA_VERSION,
       activeProfile: "personal",
       profiles: profileList,
-      todos: legacyTodos
+      todos: legacyTodos,
+      contextProfiles: seedContextProfilesFromTodos(legacyTodos)
     }
   }
 
@@ -749,6 +757,11 @@ function normalize(raw) {
     }
   }
 
+  /** @type {Record<string, ContextProfileEntry>} */
+  var contextProfiles = (data.contextProfiles === undefined)
+    ? seedContextProfilesFromTodos(todos)
+    : normalizeContextProfiles(data.contextProfiles)
+
   /** @type {TodoStoreData & Record<string, any>} */
   var store = {
     version: resolvedVersion,
@@ -756,7 +769,8 @@ function normalize(raw) {
     profiles: profiles,
     todos: todos,
     profileIcons: profileIcons,
-    recentIcons: recentIcons
+    recentIcons: recentIcons,
+    contextProfiles: contextProfiles
   }
 
   // Forward compatibility: preserve root properties introduced by future schemas
@@ -1106,6 +1120,9 @@ function addTodo(store, rawTitle, description, explicitProfile, reminderTime, lo
   }
 
   s.todos.unshift(newTask)
+  if (normLocation) {
+    recordContextProfile(s, normLocation, profile, now)
+  }
   return s
 }
 
@@ -1311,6 +1328,9 @@ function updateTodo(store, id, fields) {
       }
       if (fields.parentId !== undefined) t.parentId = fields.parentId ? Number(fields.parentId) : null
       if (fields.subtasks !== undefined && isList(fields.subtasks)) t.subtasks = fields.subtasks
+      if ((fields.profile !== undefined || fields.location !== undefined) && t.location && t.profile) {
+        recordContextProfile(s, t.location, t.profile, now)
+      }
       break
     }
   }
@@ -1560,6 +1580,16 @@ function removeProfile(store, name) {
   if (s.activeProfile === p) {
     s.activeProfile = "personal"
   }
+  if (s.contextProfiles && typeof s.contextProfiles === "object") {
+    var prunedCtx = normalizeContextProfiles(s.contextProfiles)
+    var ctxKeys = Object.keys(prunedCtx)
+    for (var ci = 0; ci < ctxKeys.length; ci++) {
+      if (prunedCtx[ctxKeys[ci]].profile === p) {
+        delete prunedCtx[ctxKeys[ci]]
+      }
+    }
+    s.contextProfiles = prunedCtx
+  }
   return s
 }
 
@@ -1617,6 +1647,9 @@ function getProfileIcons(store) {
  */
 function clearCompleted(store, profileFilter) {
   var s = cloneStore(store)
+  if (s.contextProfiles === undefined && isList(s.todos)) {
+    s.contextProfiles = seedContextProfilesFromTodos(s.todos)
+  }
   var cleanFilter = (profileFilter && profileFilter !== "all") ? cleanProfileName(profileFilter) : (profileFilter === "all" ? "all" : null)
   if (cleanFilter && cleanFilter !== "all") {
     s.todos = s.todos.filter(function (t) {
@@ -1995,17 +2028,267 @@ function searchTags(store, query, archive) {
   })
 }
 
+var MAX_CONTEXT_PROFILES = 64
+var MAX_CONTEXT_KEY_LENGTH = 512
+
 /**
- * Resolves the intelligent default profile using a 3-tier hierarchy:
- * 1. Last profile used for this location (matching repo or localPath), or matching candidate name
- * 2. Last profile used globally across the store (by latest task activity)
- * 3. Default fallback (store.activeProfile || "personal")
+ * Checks if a filesystem path targets a sensitive, credential, system, or root/home
+ * directory that must never be persisted or matched in contextProfiles.
+ * Rejects control characters and path traversal ("..") segments.
+ * @param {string|null|undefined} rawPath
+ * @returns {boolean}
+ */
+function isSensitiveContextPath(rawPath) {
+  if (typeof rawPath !== "string") return true
+  var p = rawPath.trim()
+  if (!p || p.length > MAX_CONTEXT_KEY_LENGTH) return true
+  if (/[\x00-\x1f\x7f]/.test(p)) return true
+
+  var parts = p.split("/")
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i] === "..") return true
+  }
+
+  p = p.replace(/\/+$/, "") || "/"
+  var lower = p.toLowerCase()
+
+  if (lower === "~" || lower === "/" || lower === "/root" || lower === "/etc" ||
+      lower === "/var" || lower === "/tmp" || lower === "/dev" ||
+      lower === "/proc" || lower === "/sys" || lower === "/home" || lower === "/users") {
+    return true
+  }
+  if (/^\/(home|users)\/[^/]+$/.test(lower)) {
+    return true
+  }
+  if (lower.indexOf("/etc/") === 0 || lower.indexOf("/root/") === 0 ||
+      lower.indexOf("/var/") === 0 || lower.indexOf("/tmp/") === 0 ||
+      lower.indexOf("/dev/") === 0 || lower.indexOf("/proc/") === 0 ||
+      lower.indexOf("/sys/") === 0) {
+    return true
+  }
+
+  var sensitiveSuffixes = [
+    "/.ssh", "/.gnupg", "/.aws", "/.password-store",
+    "/.local/share/keyrings", "/.pki", "/.docker", "/.kube", "/.netrc"
+  ]
+  for (var s = 0; s < sensitiveSuffixes.length; s++) {
+    var suf = sensitiveSuffixes[s]
+    if (lower === ("~" + suf) || lower.indexOf("~" + suf + "/") === 0) {
+      return true
+    }
+    if (lower.endsWith(suf) || lower.indexOf(suf + "/") !== -1) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Normalizes a localPath (optionally stripping a known subpath to obtain the workspace root).
+ * Returns null if invalid, root/home, or sensitive.
+ * @param {string|null|undefined} localPath
+ * @param {string|null|undefined} [subpath]
+ * @returns {string|null}
+ */
+function normalizeContextRootPath(localPath, subpath) {
+  if (typeof localPath !== "string") return null
+  var p = localPath.trim().replace(/\/+$/, "")
+  if (!p) return null
+  if (typeof subpath === "string" && subpath.trim()) {
+    var cleanSub = subpath.trim().replace(/^\/+/, "").replace(/\/+$/, "")
+    if (cleanSub && p.length > cleanSub.length + 1 && p.slice(-(cleanSub.length + 1)) === "/" + cleanSub) {
+      p = p.slice(0, -(cleanSub.length + 1)).replace(/\/+$/, "")
+    }
+  }
+  if (isSensitiveContextPath(p)) return null
+  return p
+}
+
+/**
+ * Sanitizes a context repo identifier (e.g. "Tablerase/omarchy-ardoise" -> "tablerase/omarchy-ardoise").
+ * Returns null if invalid or unsafe.
+ * @param {string|null|undefined} repo
+ * @returns {string|null}
+ */
+function normalizeContextRepo(repo) {
+  if (typeof repo !== "string") return null
+  var r = repo.trim().toLowerCase().replace(/^\/+/, "").replace(/\/+$/, "")
+  if (!r || r.length > MAX_CONTEXT_KEY_LENGTH) return null
+  if (/[\x00-\x1f\x7f]/.test(r)) return null
+  var parts = r.split("/")
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i] === "..") return null
+  }
+  return r
+}
+
+/**
+ * Validates and canonicalizes a contextProfiles map key.
+ * Only permits "repo:<id>" or "path:<safe-path>" keys (immune to prototype pollution).
+ * @param {string} rawKey
+ * @returns {string|null}
+ */
+function sanitizeContextKey(rawKey) {
+  if (typeof rawKey !== "string" || rawKey.length === 0 || rawKey.length > MAX_CONTEXT_KEY_LENGTH + 5) {
+    return null
+  }
+  if (rawKey.indexOf("repo:") === 0) {
+    var r = normalizeContextRepo(rawKey.slice(5))
+    return r ? ("repo:" + r) : null
+  }
+  if (rawKey.indexOf("path:") === 0) {
+    var p = normalizeContextRootPath(rawKey.slice(5))
+    return p ? ("path:" + p) : null
+  }
+  return null
+}
+
+/**
+ * Computes the canonical contextProfiles storage key for a TaskLocation.
+ * Prefers cross-device "repo:<repo>" when present; falls back to "path:<rootPath>".
+ * @param {TaskLocation|null|undefined} location
+ * @returns {string|null}
+ */
+function getContextKey(location) {
+  if (!location || typeof location !== "object") return null
+  var repo = normalizeContextRepo(location.repo)
+  if (repo) return "repo:" + repo
+  var rootPath = normalizeContextRootPath(location.localPath, location.subpath)
+  if (rootPath) return "path:" + rootPath
+  return null
+}
+
+/**
+ * Normalizes and caps a contextProfiles MRU map (max MAX_CONTEXT_PROFILES entries).
+ * Uses null-prototype staging to prevent prototype pollution, returning a JSON-safe object.
+ * @param {any} rawMap
+ * @returns {Record<string, ContextProfileEntry>}
+ */
+function normalizeContextProfiles(rawMap) {
+  if (!rawMap || typeof rawMap !== "object" || isList(rawMap)) return {}
+  /** @type {Record<string, { key: string, profile: string, updatedAt: number }>} */
+  var dedup = Object.create(null)
+  var keys = Object.keys(rawMap)
+  for (var i = 0; i < keys.length; i++) {
+    var rawKey = keys[i]
+    var key = sanitizeContextKey(rawKey)
+    if (!key) continue
+    var rawVal = rawMap[rawKey]
+    if (!rawVal || typeof rawVal !== "object" || isList(rawVal)) continue
+    var prof = cleanProfileName(rawVal.profile)
+    if (!prof || prof === "all") continue
+    var ts = (typeof rawVal.updatedAt === "number" && isFinite(rawVal.updatedAt) && rawVal.updatedAt > 0)
+      ? Math.floor(rawVal.updatedAt)
+      : 0
+    if (!dedup[key] || ts > dedup[key].updatedAt) {
+      dedup[key] = { key: key, profile: prof, updatedAt: ts }
+    }
+  }
+  /** @type {Array<{ key: string, profile: string, updatedAt: number }>} */
+  var entries = []
+  for (var dk in dedup) {
+    entries.push(dedup[dk])
+  }
+  entries.sort(function (a, b) {
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
+    return a.key.localeCompare(b.key)
+  })
+  if (entries.length > MAX_CONTEXT_PROFILES) {
+    entries = entries.slice(0, MAX_CONTEXT_PROFILES)
+  }
+  /** @type {Record<string, ContextProfileEntry>} */
+  var out = {}
+  for (var j = 0; j < entries.length; j++) {
+    out[entries[j].key] = {
+      profile: entries[j].profile,
+      updatedAt: entries[j].updatedAt
+    }
+  }
+  return out
+}
+
+/**
+ * Backfills a contextProfiles MRU map from an existing list of tasks during
+ * seamless zero-touch migration from older stores that lack contextProfiles.
+ * @param {Task[]} todos
+ * @returns {Record<string, ContextProfileEntry>}
+ */
+function seedContextProfilesFromTodos(todos) {
+  if (!isList(todos) || todos.length === 0) return {}
+  /** @type {Record<string, ContextProfileEntry>} */
+  var staged = Object.create(null)
+  for (var i = 0; i < todos.length; i++) {
+    var t = todos[i]
+    if (!t || !t.location || !t.profile) continue
+    var key = getContextKey(t.location)
+    if (!key) continue
+    var prof = cleanProfileName(t.profile)
+    if (!prof || prof === "all") continue
+    var ts = Number(t.updatedAt || t.createdAt || 0)
+    if (!isFinite(ts) || ts < 0) ts = 0
+    if (!staged[key] || ts > staged[key].updatedAt) {
+      staged[key] = { profile: prof, updatedAt: Math.floor(ts) }
+    }
+  }
+  return normalizeContextProfiles(staged)
+}
+
+/**
+ * Records a profile choice for a location into a cloned store's contextProfiles map.
+ * @param {TodoStoreData} s
+ * @param {TaskLocation|null|undefined} location
+ * @param {string} profile
+ * @param {number} [timestamp]
+ */
+function recordContextProfile(s, location, profile, timestamp) {
+  if (!s || !location) return
+  var key = getContextKey(location)
+  if (!key) return
+  var prof = cleanProfileName(profile)
+  if (!prof || prof === "all") return
+  var ts = (typeof timestamp === "number" && isFinite(timestamp) && timestamp > 0)
+    ? Math.floor(timestamp)
+    : Date.now()
+  var current = normalizeContextProfiles(s.contextProfiles)
+  current[key] = { profile: prof, updatedAt: ts }
+  s.contextProfiles = normalizeContextProfiles(current)
+}
+
+/**
+ * Returns non-sensitive ancestor directory paths from nearest parent upward.
+ * @param {string|null|undefined} rootPath
+ * @returns {string[]}
+ */
+function getContextAncestorPaths(rootPath) {
+  if (!rootPath || typeof rootPath !== "string") return []
+  /** @type {string[]} */
+  var ancestors = []
+  var cur = rootPath
+  for (var depth = 0; depth < 16; depth++) {
+    var slashIdx = cur.lastIndexOf("/")
+    if (slashIdx <= 0) break
+    cur = cur.slice(0, slashIdx)
+    if (isSensitiveContextPath(cur)) break
+    ancestors.push(cur)
+  }
+  return ancestors
+}
+
+/**
+ * Resolves the default profile for a newly opened Quick Add modal using a context-aware MRU hierarchy:
+ * - No workspace context: store.activeProfile || "personal"
+ * - Tier 1a: Persisted contextProfiles MRU (exact repo -> exact root path -> nearest ancestor path)
+ * - Tier 1b: Existing task history fallback (active store.todos, then archiveStore.archived)
+ * - Tier 1c: Direct name match (repo name, repo owner, repoName, or folder basename in store.profiles)
+ * - Tier 2: Latest workspace MRU / task activity globally across the store
+ * - Tier 3: Default fallback (store.activeProfile || "personal")
  *
  * @param {TodoStoreData|null|undefined} store
- * @param {TaskLocation|{ repo?: string|null, localPath?: string|null, repoName?: string|null }|null|undefined} [context]
+ * @param {TaskLocation|{ repo?: string|null, localPath?: string|null, subpath?: string|null, repoName?: string|null }|null|undefined} [context]
+ * @param {ArchiveData|null|undefined} [archiveStore]
  * @returns {string}
  */
-function resolveDefaultProfile(store, context) {
+function resolveDefaultProfile(store, context, archiveStore) {
   var def = (store && store.activeProfile) ? cleanProfileName(store.activeProfile) : "personal"
   if (!store || !Array.isArray(store.todos)) return def
 
@@ -2016,23 +2299,45 @@ function resolveDefaultProfile(store, context) {
     return def
   }
 
-  // Tier 1: Check tasks with matching location context (most recent first)
-  var matchRepo = context.repo ? String(context.repo).toLowerCase().trim() : null
-  var matchPath = context.localPath ? String(context.localPath).trim() : null
+  var matchRepo = normalizeContextRepo(context.repo)
+  var matchRootPath = normalizeContextRootPath(context.localPath, context.subpath)
+  var rawMatchPath = context.localPath ? String(context.localPath).trim().replace(/\/+$/, "") : null
 
+  // Tier 1a: Persisted contextProfiles MRU (exact repo -> exact root path -> nearest ancestor)
+  var ctxMap = normalizeContextProfiles(store.contextProfiles)
+  if (matchRepo && Object.prototype.hasOwnProperty.call(ctxMap, "repo:" + matchRepo)) {
+    return ctxMap["repo:" + matchRepo].profile
+  }
+  if (matchRootPath && Object.prototype.hasOwnProperty.call(ctxMap, "path:" + matchRootPath)) {
+    return ctxMap["path:" + matchRootPath].profile
+  }
+  if (matchRootPath) {
+    var ancestors = getContextAncestorPaths(matchRootPath)
+    for (var ai = 0; ai < ancestors.length; ai++) {
+      var ancKey = "path:" + ancestors[ai]
+      if (Object.prototype.hasOwnProperty.call(ctxMap, ancKey)) {
+        return ctxMap[ancKey].profile
+      }
+    }
+  }
+
+  // Tier 1b: Check active tasks (then archived tasks) with matching location context (most recent first)
   var latestLocTime = -1
   var latestLocProfile = null
 
   for (var i = 0; i < store.todos.length; i++) {
     var t = store.todos[i]
     if (t && t.location) {
-      var tRepo = t.location.repo ? String(t.location.repo).toLowerCase().trim() : null
-      var tPath = t.location.localPath ? String(t.location.localPath).trim() : null
+      var tRepo = normalizeContextRepo(t.location.repo)
+      var tRootPath = normalizeContextRootPath(t.location.localPath, t.location.subpath)
+      var tRawPath = t.location.localPath ? String(t.location.localPath).trim().replace(/\/+$/, "") : null
 
       var isMatch = false
       if (matchRepo && tRepo && matchRepo === tRepo) {
         isMatch = true
-      } else if (matchPath && tPath && matchPath === tPath) {
+      } else if (matchRootPath && tRootPath && matchRootPath === tRootPath) {
+        isMatch = true
+      } else if (rawMatchPath && tRawPath && rawMatchPath === tRawPath && !isSensitiveContextPath(rawMatchPath)) {
         isMatch = true
       }
 
@@ -2050,7 +2355,40 @@ function resolveDefaultProfile(store, context) {
     return latestLocProfile
   }
 
-  // Tier 1b: If no existing tasks for this location, check if repo or repoName directly matches a known profile
+  if (archiveStore && isList(archiveStore.archived)) {
+    var latestArchTime = -1
+    var latestArchProfile = null
+    for (var ar = 0; ar < archiveStore.archived.length; ar++) {
+      var at = archiveStore.archived[ar]
+      if (at && at.location) {
+        var aRepo = normalizeContextRepo(at.location.repo)
+        var aRootPath = normalizeContextRootPath(at.location.localPath, at.location.subpath)
+        var aRawPath = at.location.localPath ? String(at.location.localPath).trim().replace(/\/+$/, "") : null
+
+        var aMatch = false
+        if (matchRepo && aRepo && matchRepo === aRepo) {
+          aMatch = true
+        } else if (matchRootPath && aRootPath && matchRootPath === aRootPath) {
+          aMatch = true
+        } else if (rawMatchPath && aRawPath && rawMatchPath === aRawPath && !isSensitiveContextPath(rawMatchPath)) {
+          aMatch = true
+        }
+
+        if (aMatch && at.profile) {
+          var aTime = Number(at.completedAt || at.createdAt || 0)
+          if (aTime > latestArchTime) {
+            latestArchTime = aTime
+            latestArchProfile = cleanProfileName(at.profile)
+          }
+        }
+      }
+    }
+    if (latestArchProfile) {
+      return latestArchProfile
+    }
+  }
+
+  // Tier 1c: If no existing history for this location, check if repo, owner, repoName, or folder basename matches a known profile
   if (Array.isArray(store.profiles)) {
     var candidates = []
     if (context.repo) {
@@ -2061,6 +2399,13 @@ function resolveDefaultProfile(store, context) {
     if (context.repoName) {
       candidates.push(cleanProfileName(context.repoName))
     }
+    if (matchRootPath) {
+      var pathParts = matchRootPath.split("/")
+      var folderBase = pathParts[pathParts.length - 1]
+      if (folderBase) {
+        candidates.push(cleanProfileName(folderBase))
+      }
+    }
     for (var c = 0; c < candidates.length; c++) {
       var cand = candidates[c]
       if (cand && store.profiles.indexOf(cand) !== -1) {
@@ -2069,10 +2414,19 @@ function resolveDefaultProfile(store, context) {
     }
   }
 
-  // Tier 2: Inside an unrecognized workspace without prior tasks/matching profiles:
-  // Fall back to the last profile used globally across all tasks (by latest activity timestamp)
+  // Tier 2: Inside an unrecognized workspace without prior history/matching profiles:
+  // Fall back to the most recently used workspace profile (contextProfiles MRU or latest task activity)
   var latestGlobalTime = -1
   var latestGlobalProfile = null
+
+  var ctxKeys = Object.keys(ctxMap)
+  for (var ck = 0; ck < ctxKeys.length; ck++) {
+    var entry = ctxMap[ctxKeys[ck]]
+    if (entry && entry.profile && entry.updatedAt > latestGlobalTime) {
+      latestGlobalTime = entry.updatedAt
+      latestGlobalProfile = cleanProfileName(entry.profile)
+    }
+  }
 
   for (var j = 0; j < store.todos.length; j++) {
     var task = store.todos[j]
@@ -3888,6 +4242,9 @@ function normalizeArchive(raw) {
  */
 function archiveCompleted(store, profileFilter, archiveRawText) {
   var s = cloneStore(store)
+  if (s.contextProfiles === undefined && isList(s.todos)) {
+    s.contextProfiles = seedContextProfilesFromTodos(s.todos)
+  }
   var arc = normalizeArchive(archiveRawText)
   var now = Date.now()
   var cleanFilter = (profileFilter && profileFilter !== "all") ? cleanProfileName(profileFilter) : (profileFilter === "all" ? "all" : null)
@@ -4240,6 +4597,23 @@ function mergeStores(localRaw, remoteRaw) {
     }
   }
 
+  // Merge contextProfiles MRU by latest updatedAt (local wins ties), capped to MAX_CONTEXT_PROFILES
+  var localCtx = normalizeContextProfiles(local.contextProfiles)
+  var remoteCtx = normalizeContextProfiles(remote.contextProfiles)
+  var mergedCtxStage = Object.create(null)
+  var lcKeys = Object.keys(localCtx)
+  for (var lci = 0; lci < lcKeys.length; lci++) {
+    mergedCtxStage[lcKeys[lci]] = localCtx[lcKeys[lci]]
+  }
+  var rcKeys = Object.keys(remoteCtx)
+  for (var rci = 0; rci < rcKeys.length; rci++) {
+    var rck = rcKeys[rci]
+    if (!mergedCtxStage[rck] || remoteCtx[rck].updatedAt > mergedCtxStage[rck].updatedAt) {
+      mergedCtxStage[rck] = remoteCtx[rck]
+    }
+  }
+  var mergedContextProfiles = normalizeContextProfiles(mergedCtxStage)
+
   var maxVersion = Math.max(local.version || 1, remote.version || 1, CURRENT_SCHEMA_VERSION)
   return {
     version: maxVersion,
@@ -4247,7 +4621,8 @@ function mergeStores(localRaw, remoteRaw) {
     profiles: mergedProfiles,
     todos: mergedTodos,
     profileIcons: mergedProfileIcons,
-    recentIcons: mergedRecent
+    recentIcons: mergedRecent,
+    contextProfiles: mergedContextProfiles
   }
 }
 
@@ -4545,6 +4920,10 @@ if (typeof module !== "undefined" && module.exports) {
     getTagCounts,
     invalidateTagCache,
     resolveDefaultProfile,
+    isSensitiveContextPath,
+    getContextKey,
+    normalizeContextProfiles,
+    recordContextProfile,
     CURRENT_RELEASE_VERSION,
     RELEASE_HIGHLIGHTS,
     getTutorialTasks,

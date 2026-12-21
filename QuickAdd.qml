@@ -51,6 +51,7 @@ Item {
   property string draftTitle: ""
   property string draftDescription: ""
   property string draftProfile: ""
+  property bool profileManuallySelected: false
   property string draftDueDate: ""
   property string draftReminder: ""
   property var draftReminders: []
@@ -229,6 +230,7 @@ Item {
 
     if (autocompleteMode === "profile") {
       var cleanProf = TodoStore.cleanProfileName(item)
+      root.profileManuallySelected = true
       root.baseProfile = cleanProf
       root.selectedProfile = cleanProf
     }
@@ -292,6 +294,8 @@ Item {
     var nextIdx = next - 1
     root.profileChipIndex = nextIdx
     if (nextIdx >= 0 && nextIdx < count) {
+      root.profileManuallySelected = true
+      root.baseProfile = profs[nextIdx]
       root.selectedProfile = profs[nextIdx]
       root.ensureProfileVisible(root.selectedProfile)
     }
@@ -323,6 +327,7 @@ Item {
     draftTitle = ""
     draftDescription = ""
     draftProfile = ""
+    profileManuallySelected = false
     draftDueDate = ""
     draftReminder = ""
     draftReminders = []
@@ -340,7 +345,7 @@ Item {
     selectedReminder = ""
     selectedReminders = []
     refreshReminderPresets()
-    baseProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext)
+    baseProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext, root.archiveStore)
     selectedProfile = baseProfile
     focusSection = "title"
     optionIndex = 0
@@ -473,10 +478,12 @@ Item {
         })
       }
       if (root.draftProfile) {
+        root.profileManuallySelected = true
         root.baseProfile = root.draftProfile
         root.selectedProfile = root.draftProfile
       } else {
-        root.baseProfile = TodoStore.resolveDefaultProfile(root.store, null)
+        root.profileManuallySelected = false
+        root.baseProfile = TodoStore.resolveDefaultProfile(root.store, null, root.archiveStore)
         root.selectedProfile = root.baseProfile
       }
       if (root.draftDueDate) {
@@ -512,7 +519,8 @@ Item {
       selectedReminder = ""
       root.detectedContext = null
       root.attachLocation = false
-      root.baseProfile = TodoStore.resolveDefaultProfile(root.store, null)
+      root.profileManuallySelected = false
+      root.baseProfile = TodoStore.resolveDefaultProfile(root.store, null, root.archiveStore)
       root.selectedProfile = root.baseProfile
     }
     var addProfs = TodoStore.getSortedProfiles(root.store, false, root.selectedProfile)
@@ -567,7 +575,7 @@ Item {
   }
 
   onSelectedProfileChanged: {
-    if (root.opened && !root.isEditMode) {
+    if (root.opened && !root.isEditMode && root.profileManuallySelected) {
       root.draftProfile = root.selectedProfile
     }
     var profs = TodoStore.getSortedProfiles(root.store, false, root.selectedProfile)
@@ -698,32 +706,32 @@ Item {
           if (res && (res.repo || res.localPath)) {
             root.detectedContext = res
             root.attachLocation = true
-            var detectedProf = TodoStore.resolveDefaultProfile(root.store, res)
+            var detectedProf = TodoStore.resolveDefaultProfile(root.store, res, root.archiveStore)
             root.baseProfile = detectedProf
-            var parsed = TodoStore.parseTaskInput(taskInput.text, root.baseProfile)
+            var parsed = TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
             var hasExplicit = Boolean(parsed && parsed.explicitProfile)
-            if (!hasExplicit && (!root.hasDraft || !root.draftProfile)) {
+            if (!hasExplicit && !root.profileManuallySelected) {
               root.selectedProfile = detectedProf
             }
           } else {
             root.detectedContext = null
             root.attachLocation = false
-            var defProf = TodoStore.resolveDefaultProfile(root.store, null)
+            var defProf = TodoStore.resolveDefaultProfile(root.store, null, root.archiveStore)
             root.baseProfile = defProf
-            var parsed2 = TodoStore.parseTaskInput(taskInput.text, root.baseProfile)
+            var parsed2 = TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
             var hasExplicit2 = Boolean(parsed2 && parsed2.explicitProfile)
-            if (!hasExplicit2 && (!root.hasDraft || !root.draftProfile)) {
+            if (!hasExplicit2 && !root.profileManuallySelected) {
               root.selectedProfile = defProf
             }
           }
         } catch (_e) {
           root.detectedContext = null
           root.attachLocation = false
-          var errDef = TodoStore.resolveDefaultProfile(root.store, null)
+          var errDef = TodoStore.resolveDefaultProfile(root.store, null, root.archiveStore)
           root.baseProfile = errDef
-          var parsed3 = TodoStore.parseTaskInput(taskInput.text, root.baseProfile)
+          var parsed3 = TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
           var hasExplicit3 = Boolean(parsed3 && parsed3.explicitProfile)
-          if (!hasExplicit3 && (!root.hasDraft || !root.draftProfile)) {
+          if (!hasExplicit3 && !root.profileManuallySelected) {
             root.selectedProfile = errDef
           }
         }
@@ -740,7 +748,7 @@ Item {
     onLoaded: {
       root.store = TodoStore.normalize(text())
       if (!root.opened) {
-        root.selectedProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext)
+        root.selectedProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext, root.archiveStore)
       }
     }
     onFileChanged: reload()
@@ -1832,6 +1840,7 @@ Item {
                 : -1
               isNavFocused: (root.focusSection === "profiles") && (root.profileChipIndex >= 0)
               onProfileSelected: function(name, idx) {
+                root.profileManuallySelected = true
                 root.baseProfile = name
                 root.selectedProfile = name
                 root.profileChipIndex = idx
@@ -1863,6 +1872,7 @@ Item {
             store: root.store
             currentProfile: root.selectedProfile
             onProfileSelected: function(prof) {
+              root.profileManuallySelected = true
               root.baseProfile = prof
               root.selectedProfile = prof
               root.showProfileSearchBox = false

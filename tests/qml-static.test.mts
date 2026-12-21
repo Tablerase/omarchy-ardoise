@@ -2345,6 +2345,22 @@ test("Footer Consistency & Instant In-Panel Copy Feedback Contracts", () => {
   );
 });
 
+test("QuickAdd Context MRU Wiring: passes archiveStore and avoids fast-typing race condition", () => {
+  const quickAdd = fs.readFileSync(path.join(repoDir, "QuickAdd.qml"), "utf8");
+  assert.ok(
+    quickAdd.includes("property bool profileManuallySelected: false"),
+    "QuickAdd must track explicit manual profile selection separately from automatic context init"
+  );
+  assert.ok(
+    quickAdd.includes("TodoStore.resolveDefaultProfile(root.store, res, root.archiveStore)"),
+    "QuickAdd must pass archiveStore into TodoStore.resolveDefaultProfile for archived workspace fallback"
+  );
+  assert.ok(
+    quickAdd.includes("if (!hasExplicit && !root.profileManuallySelected)"),
+    "QuickAdd context detection must not be blocked by fast typing before detectContextProc finishes"
+  );
+});
+
 
 
 
