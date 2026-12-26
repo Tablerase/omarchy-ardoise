@@ -1266,7 +1266,7 @@ Rectangle {
         visible: root.feedbackMessage.length === 0
         anchors.verticalCenter: parent.verticalCenter
         width: parent.width
-        text: "1/2 tabs  •  K options  •  Enter restore  •  x hold delete  •  / filter"
+        text: "K options  •  Enter restore  •  x hold delete  •  / filter"
         color: root.secondaryText
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.caption * 0.85
