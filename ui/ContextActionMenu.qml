@@ -278,7 +278,7 @@ Item {
             width: parent.width - (headerGlyph.visible ? (headerGlyph.implicitWidth + parent.spacing) : 0)
             spacing: Style.space(1)
 
-            Text {
+            MarqueeText {
               width: parent.width
               text: root.title
               color: Color.foreground
@@ -286,6 +286,9 @@ Item {
               font.pixelSize: Style.font.caption
               font.bold: true
               elide: Text.ElideRight
+              marqueeActive: false
+              tooltipEnabled: true
+              tooltipFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
             }
 
             Text {

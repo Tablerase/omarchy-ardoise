@@ -27,6 +27,13 @@ Rectangle {
   property var barWidget: null
   property color barForeground: root.bar ? root.bar.foreground : Color.foreground
   readonly property color secondaryText: TodoStore.getReadableSecondary(root.color, Color.muted, root.barForeground)
+  readonly property color selectedRowColor: Qt.rgba(
+    root.color.r * 0.86 + Color.accent.r * 0.14,
+    root.color.g * 0.86 + Color.accent.g * 0.14,
+    root.color.b * 0.86 + Color.accent.b * 0.14,
+    1.0
+  )
+  property bool keyboardNavActive: false
 
   // 0: Completed (todos-archive.json -> archived[]), 1: Deleted (Trash + Git history)
   property int activeTab: 0
@@ -127,6 +134,7 @@ Rectangle {
       root._initForOpen()
     } else {
       root._initializedForOpen = false
+      root.keyboardNavActive = false
       showMenu = false
       menuIndex = 0
       searchActive = false
@@ -414,11 +422,13 @@ Rectangle {
       }
     }
     root.selectedIndex = 0
+    root.keyboardNavActive = true
     root.forceActiveFocus()
     root.ensureVisible()
   }
 
   function handleKey(event) {
+    root.keyboardNavActive = true
     // The contextual menu owns the keyboard while open.
     if (root.showMenu) {
       contextMenu.handleKey(event)
@@ -964,7 +974,11 @@ Rectangle {
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
             onEntered: root.selectedIndex = archiveItem.index
+            onPositionChanged: {
+              if (root.keyboardNavActive) root.keyboardNavActive = false
+            }
             onClicked: function(mouse) {
+              root.keyboardNavActive = false
               root.selectedIndex = archiveItem.index
               if (mouse.button === Qt.RightButton) {
                 var p = itemHover.mapToItem(root, mouse.x, mouse.y)
@@ -1015,13 +1029,23 @@ Rectangle {
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(1)
 
-              Text {
+              MarqueeText {
                 width: parent.width
                 text: TodoStore.capitalizeTitle(String(archiveItem.modelData.title || ""))
                 color: root.barForeground
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
                 font.pixelSize: Style.font.caption
                 elide: Text.ElideRight
+                marqueeActive: archiveItem.isSelected
+                  && root.isOpen
+                  && root.keyboardNavActive
+                  && !root.showMenu
+                  && !(typeof searchField !== "undefined" && searchField && searchField.activeFocus)
+                  && !itemHover.containsMouse
+                  && (!(typeof purgeHold !== "undefined" && purgeHold && purgeHold.progress > 0))
+                fadeColor: root.selectedRowColor
+                tooltipEnabled: true
+                tooltipFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               }
 
               Text {
@@ -1119,7 +1143,11 @@ Rectangle {
             acceptedButtons: Qt.LeftButton | Qt.RightButton
             cursorShape: Qt.PointingHandCursor
             onEntered: root.selectedIndex = deletedItem.index
+            onPositionChanged: {
+              if (root.keyboardNavActive) root.keyboardNavActive = false
+            }
             onClicked: function(mouse) {
+              root.keyboardNavActive = false
               root.selectedIndex = deletedItem.index
               if (mouse.button === Qt.RightButton) {
                 var p = deletedItemHover.mapToItem(root, mouse.x, mouse.y)
@@ -1194,13 +1222,23 @@ Rectangle {
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(1)
 
-              Text {
+              MarqueeText {
                 width: parent.width
                 text: TodoStore.capitalizeTitle(String(deletedItem.modelData.title || ""))
                 color: root.barForeground
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
                 font.pixelSize: Style.font.caption
                 elide: Text.ElideRight
+                marqueeActive: deletedItem.isSelected
+                  && root.isOpen
+                  && root.keyboardNavActive
+                  && !root.showMenu
+                  && !(typeof searchField !== "undefined" && searchField && searchField.activeFocus)
+                  && !deletedItemHover.containsMouse
+                  && (!(typeof purgeHold !== "undefined" && purgeHold && purgeHold.progress > 0))
+                fadeColor: root.selectedRowColor
+                tooltipEnabled: true
+                tooltipFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
               }
 
               Text {

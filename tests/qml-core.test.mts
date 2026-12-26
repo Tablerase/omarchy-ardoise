@@ -825,3 +825,194 @@ ShellRoot {
     fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Quickshell Core (no compositor): MarqueeText pans cropped title on keyboard focus, respects reduceMotion, and resets on expand/mouse", (t) => {
+  const env = requireShellEnv(t);
+  if (!env) return;
+
+  const sandbox = createSandbox(env.commonsDir, env.uiDir);
+  try {
+    const longTitle =
+      "Keyboard focused cropped task title that pans smoothly left after dwell so the whole title is readable without expanding";
+    seedStore(sandbox.dataDir, [
+      { id: 5002, createdAt: 2000, title: longTitle, done: false, profile: "personal", reminder: null },
+      { id: 5001, createdAt: 1000, title: "Short task", done: false, profile: "personal", reminder: null }
+    ]);
+
+    const harnessQml = `
+import QtQuick
+import Quickshell
+import qs.Commons
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    Plugin.Service { id: svc }
+    Plugin.BarWidget { id: barWidget }
+    Plugin.PanelContent { id: panelContent; barWidget: barWidget; width: 400; height: 420 }
+
+    function walk(item, out) {
+        var kids = item.children
+        for (var i = 0; i < kids.length; i++) {
+            var k = kids[i]
+            if (!k) continue
+            out.push(k)
+            if (k.children) walk(k, out)
+        }
+        return out
+    }
+
+    function marqueeStartingWith(prefix) {
+        var all = walk(panelContent, [])
+        for (var i = 0; i < all.length; i++) {
+            if (all[i].scrollOffset !== undefined && all[i].isScrolling !== undefined &&
+                String(all[i].text || "").indexOf(prefix) === 0) {
+                return all[i]
+            }
+        }
+        return null
+    }
+
+    // 1. Before keyboard focus: idle, truncated, not scrolling.
+    Timer {
+        interval: 800
+        running: true
+        onTriggered: {
+            var longM = marqueeStartingWith("Keyboard focused")
+            var shortM = marqueeStartingWith("Short task")
+            console.log("[TEST] idle=" + (longM ? ((longM.truncated ? 1 : 0) + "/" + (longM.isScrolling ? 1 : 0) + "/" + Math.round(longM.scrollOffset)) : "MISSING"))
+            console.log("[TEST] shortIdle=" + (shortM ? ((shortM.truncated ? 1 : 0) + "/" + (shortM.isScrolling ? 1 : 0)) : "MISSING"))
+
+            // Speed up dwell slightly for test runtime while keeping real animation path
+            if (longM) longM.dwellDelay = 200
+            if (shortM) shortM.dwellDelay = 200
+
+            // Activate keyboard focus on task 0 (longTitle, id 5002)
+            panelContent.focusSection = "tasks"
+            panelContent.cursorIndex = 0
+            panelContent.cursorActive = true
+            panelContent.keyboardNavActive = true
+            focusedCheckTimer.start()
+        }
+    }
+
+    // 2. After dwell + pan time: long title is scrolling with positive scrollOffset; short stays idle.
+    Timer {
+        id: focusedCheckTimer
+        interval: 600
+        running: false
+        onTriggered: {
+            var longM = marqueeStartingWith("Keyboard focused")
+            var shortM = marqueeStartingWith("Short task")
+            console.log("[TEST] focused=" + (longM ? ((longM.isScrolling ? 1 : 0) + "/" + (longM.scrollOffset > 2 ? 1 : 0) + "/" + (longM.truncated ? 1 : 0)) : "MISSING"))
+            console.log("[TEST] shortFocused=" + (shortM ? ((shortM.isScrolling ? 1 : 0) + "/" + Math.round(shortM.scrollOffset)) : "MISSING"))
+
+            // 3. Expanding drawer immediately cancels marquee and wraps title.
+            panelContent.expandedTaskId = 5002
+            expandedCheckTimer.start()
+        }
+    }
+
+    Timer {
+        id: expandedCheckTimer
+        interval: 250
+        running: false
+        onTriggered: {
+            var longM = marqueeStartingWith("Keyboard focused")
+            console.log("[TEST] expanded=" + (longM ? ((longM.isScrolling ? 1 : 0) + "/" + Math.round(longM.scrollOffset) + "/" + (longM.lineCount > 1 ? 1 : 0) + "/" + (longM.truncated ? 1 : 0)) : "MISSING"))
+
+            // 4. Collapse with Style.reduceMotion = true -> must NOT scroll.
+            Style.reduceMotion = true
+            panelContent.expandedTaskId = -1
+            reduceMotionTimer.start()
+        }
+    }
+
+    Timer {
+        id: reduceMotionTimer
+        interval: 450
+        running: false
+        onTriggered: {
+            var longM = marqueeStartingWith("Keyboard focused")
+            console.log("[TEST] reduceMotion=" + (longM ? ((longM.isScrolling ? 1 : 0) + "/" + Math.round(longM.scrollOffset)) : "MISSING"))
+
+            // 5. Re-enable motion -> starts scrolling again, then switch to mouse mode -> glides back to 0.
+            Style.reduceMotion = false
+            resumedScrollTimer.start()
+        }
+    }
+
+    Timer {
+        id: resumedScrollTimer
+        interval: 550
+        running: false
+        onTriggered: {
+            var longM = marqueeStartingWith("Keyboard focused")
+            console.log("[TEST] resumed=" + (longM ? ((longM.isScrolling ? 1 : 0) + "/" + (longM.scrollOffset > 2 ? 1 : 0)) : "MISSING"))
+            panelContent.keyboardNavActive = false
+            mouseModeTimer.start()
+        }
+    }
+
+    Timer {
+        id: mouseModeTimer
+        interval: 350
+        running: false
+        onTriggered: {
+            var longM = marqueeStartingWith("Keyboard focused")
+            console.log("[TEST] mouseMode=" + (longM ? ((longM.isScrolling ? 1 : 0) + "/" + Math.round(longM.scrollOffset)) : "MISSING"))
+            console.log("[TEST] done=1")
+            Qt.exit(0)
+        }
+    }
+}
+`;
+    const output = runHarness(env.quickshellPath, sandbox, harnessQml);
+
+    assert.equal(pick(output, "done"), "1", "marquee harness did not complete:\n" + output);
+    assert.equal(
+      pick(output, "idle"),
+      "1/0/0",
+      "before keyboard focus, long title must be truncated, not scrolling, offset 0:\n" + output
+    );
+    assert.equal(
+      pick(output, "shortIdle"),
+      "0/0",
+      "short title must not be truncated or scrolling:\n" + output
+    );
+    assert.equal(
+      pick(output, "focused"),
+      "1/1/1",
+      "after keyboard focus dwell, long title must scroll left (isScrolling=1, scrollOffset>2, truncated=1):\n" + output
+    );
+    assert.equal(
+      pick(output, "shortFocused"),
+      "0/0",
+      "unfocused short title must stay idle:\n" + output
+    );
+    assert.equal(
+      pick(output, "expanded"),
+      "0/0/1/0",
+      "expanding the drawer must immediately stop marquee, reset offset to 0, wrap multi-line, and clear truncated:\n" + output
+    );
+    assert.equal(
+      pick(output, "reduceMotion"),
+      "0/0",
+      "Style.reduceMotion=true must suppress marquee scrolling:\n" + output
+    );
+    assert.equal(
+      pick(output, "resumed"),
+      "1/1",
+      "clearing Style.reduceMotion while keyboard-focused must resume scrolling:\n" + output
+    );
+    assert.equal(
+      pick(output, "mouseMode"),
+      "0/0",
+      "switching to mouse mode (keyboardNavActive=false) while scrolling must stop and smoothly reset to 0:\n" + output
+    );
+    assert.ok(!output.includes("Binding loop"), "MarqueeText runtime harness must have zero binding loops:\n" + output);
+  } finally {
+    fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+  }
+});
