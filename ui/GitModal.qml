@@ -72,7 +72,12 @@ Rectangle {
   property string searchQuery: ""
 
   // Filtered view: live-computed subset of snapshots matching searchQuery
-  readonly property var filteredSnapshots: GitSync.filterSnapshots(root.snapshots, root.searchQuery)
+  // (metadata + historical deleted task content matches from gitDeletedTasks)
+  readonly property var filteredSnapshots: GitSync.filterSnapshots(
+    root.snapshots,
+    root.searchQuery,
+    (root.barWidget && Array.isArray(root.barWidget.gitDeletedTasks)) ? root.barWidget.gitDeletedTasks : []
+  )
 
   readonly property var selectedSnapshot: (root.filteredSnapshots && root.filteredSnapshots.length > root.selectedIndex)
     ? root.filteredSnapshots[root.selectedIndex]
@@ -894,7 +899,7 @@ Rectangle {
           TextField {
             id: searchField
             width: parent.width - closeSnapshotSearchBtn.implicitWidth - Style.space(6)
-            placeholderText: "Search snapshots by message, device, hash, author..."
+            placeholderText: "Search snapshots by message, deleted task, device, hash..."
             font.pixelSize: Style.font.caption
             font.family: root.bar ? root.bar.fontFamily : Style.font.family
             text: root.searchQuery
@@ -1342,6 +1347,7 @@ Rectangle {
 
                 readonly property bool isCurrent: (root.snapshotSection === "preview") && (root.previewIndex === index)
                 readonly property bool isMissingFromStore: Boolean(modelData.isMissing)
+                readonly property bool isArchivedInStore: Boolean(modelData.isArchived)
                 readonly property string status: modelData.diffStatus || "unchanged"
 
                 width: inspectedTaskList.width
@@ -1451,7 +1457,7 @@ Rectangle {
                   // Task Title
                   Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    width: Math.max(Style.space(40), parent.width - (diffBadge.visible ? diffBadge.implicitWidth + Style.space(6) : 0) - (profBadge.visible ? profBadge.implicitWidth + Style.space(6) : 0) - (recoverBadge.visible ? recoverBadge.implicitWidth + Style.space(6) : 0) - Style.space(24))
+                    width: Math.max(Style.space(40), parent.width - (diffBadge.visible ? diffBadge.implicitWidth + Style.space(6) : 0) - (profBadge.visible ? profBadge.implicitWidth + Style.space(6) : 0) - (archivedBadge.visible ? archivedBadge.implicitWidth + Style.space(6) : 0) - (recoverBadge.visible ? recoverBadge.implicitWidth + Style.space(6) : 0) - Style.space(24))
                     text: taskItemDelegate.modelData.title || ""
                     color: taskItemDelegate.status === "removed"
                       ? Color.urgent
@@ -1462,11 +1468,31 @@ Rectangle {
                     elide: Text.ElideRight
                   }
 
+                  // Archived Indicator (prevents completed archived tasks from appearing as lost)
+                  Rectangle {
+                    id: archivedBadge
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: taskItemDelegate.isArchivedInStore
+                    implicitWidth: archBadgeText.implicitWidth + Style.space(6)
+                    implicitHeight: archBadgeText.implicitHeight + Style.space(2)
+                    radius: Style.cornerRadius * 0.3
+                    color: Util.alpha(root.secondaryText, 0.16)
+
+                    Text {
+                      id: archBadgeText
+                      anchors.centerIn: parent
+                      text: "Archived"
+                      color: root.secondaryText
+                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                      font.pixelSize: Style.font.caption * 0.72
+                    }
+                  }
+
                   // Recoverable Badge
                   Rectangle {
                     id: recoverBadge
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: taskItemDelegate.isMissingFromStore || taskItemDelegate.status === "removed"
+                    visible: !taskItemDelegate.isArchivedInStore && (taskItemDelegate.isMissingFromStore || taskItemDelegate.status === "removed")
                     implicitWidth: recText.implicitWidth + Style.space(6)
                     implicitHeight: recText.implicitHeight + Style.space(2)
                     radius: Style.cornerRadius * 0.3

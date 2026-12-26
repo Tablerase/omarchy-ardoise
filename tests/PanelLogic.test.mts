@@ -28,6 +28,7 @@ const {
   getTaskMenuItems,
   taskMenuActionForKey,
   getArchiveMenuItems,
+  getDeletedMenuItems,
   archiveMenuActionForKey,
   normalizeKey,
   resolveBindings
@@ -1680,4 +1681,22 @@ test("Keybindings Invariant: context menu shortcuts (TASK_MENU_ITEMS) execution 
   handleTextKey(mockRoot, "j", TodoStore);
   assert.equal(activated, null);
   assert.equal(mockRoot.cursorIndex, 0);
+});
+
+test("getDeletedMenuItems: exposes Trash actions and omits permanent delete for immutable Git-history items", () => {
+  const trashWithNotes = { id: 1, title: "Trashed", description: "notes here", deletedAt: 1000 };
+  const trashItems = getDeletedMenuItems(trashWithNotes);
+  assert.deepEqual(
+    trashItems.map((i: any) => i.id),
+    ["restore", "copy_llm", "copy_title", "copy_notes", "open_file", "delete_permanent"]
+  );
+  assert.equal(trashItems.find((i: any) => i.id === "delete_permanent")!.hold, true);
+
+  const trashNoNotes = { id: 2, title: "No notes", description: "", deletedAt: 1000 };
+  assert.equal(getDeletedMenuItems(trashNoNotes).some((i: any) => i.id === "copy_notes"), false);
+
+  const gitHistoryTask = { id: 3, title: "Old git delete", description: "details", deletedSource: "git", deletedInShortHash: "abc1234" };
+  const gitItems = getDeletedMenuItems(gitHistoryTask);
+  assert.deepEqual(gitItems.map((i: any) => i.id), ["restore", "copy_llm", "copy_title", "copy_notes"]);
+  assert.equal(gitItems[0].label, "Recover from git history");
 });

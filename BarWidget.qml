@@ -56,6 +56,7 @@ BarWidget {
   property var inspectedSnapshotTasks: []
   property var inspectedSnapshotDiff: null
   property string lastArchiveText: ""
+  property var gitDeletedTasks: []
   property string gitRecoverFeedback: ""
   signal gitRecoverCompleted(int count, string message, bool success)
   signal gitRollbackCompleted(string hash, string message, bool success)
@@ -70,7 +71,29 @@ BarWidget {
   property var _writeCb: null
 
   function getArchiveText() {
-    return root.lastArchiveText || archiveFile.text() || "{\"version\":1,\"archived\":[]}"
+    return root.lastArchiveText || archiveFile.text() || "{\"version\":1,\"archived\":[],\"deleted\":[]}"
+  }
+
+  function getAllDeletedTasks() {
+    var trash = TodoStore.getDeletedTasks(root.getArchiveText())
+    var gitOnly = Array.isArray(root.gitDeletedTasks) ? root.gitDeletedTasks : []
+    if (gitOnly.length === 0) return trash
+    var seen = Object.create(null)
+    var combined = []
+    for (var i = 0; i < trash.length; i++) {
+      if (trash[i] && trash[i].id !== undefined) {
+        seen[String(trash[i].id)] = true
+        combined.push(trash[i])
+      }
+    }
+    for (var j = 0; j < gitOnly.length; j++) {
+      var gt = gitOnly[j]
+      if (gt && gt.id !== undefined && !seen[String(gt.id)]) {
+        seen[String(gt.id)] = true
+        combined.push(gt)
+      }
+    }
+    return combined
   }
 
   // Reads a file from disk, bypassing FileView's cached text. Authoritative.
@@ -119,13 +142,25 @@ BarWidget {
     })
   }
 
+  function _deletedHasId(id, cb) {
+    root.readFile(root.archiveFilePath, function(raw) {
+      var arc = TodoStore.normalizeArchive(raw)
+      var list = Array.isArray(arc.deleted) ? arc.deleted : []
+      for (var i = 0; i < list.length; i++) {
+        if (String(list[i].id) === String(id)) { cb(true); return }
+      }
+      cb(false)
+    })
+  }
+
   // Writes the archive and confirms the id is gone, retrying a bounded number
   // of times to absorb any lost write.
-  function _writeArchiveUntilGone(id, archiveJson, actionName, attempts) {
+  function _writeArchiveUntilGone(id, archiveJson, actionName, attempts, checkDeleted) {
     root.writeFileAndConfirm(archiveFile, archiveJson, function(ok) {
-      root._archiveHasId(id, function(still) {
+      var checker = checkDeleted ? root._deletedHasId : root._archiveHasId
+      checker(id, function(still) {
         if (still && attempts > 0) {
-          root._writeArchiveUntilGone(id, archiveJson, actionName, attempts - 1)
+          root._writeArchiveUntilGone(id, archiveJson, actionName, attempts - 1, checkDeleted)
           return
         }
         root.lastArchiveText = archiveJson
@@ -179,7 +214,15 @@ BarWidget {
   function removeTodo(id) {
     var task = TodoStore.getTaskById(root.store, id)
     var prof = (task && task.profile && String(task.profile).trim()) ? "#" + String(task.profile).trim() + " " : ""
-    saveStore(TodoStore.removeTodo(root.store, id), "Delete " + prof + "task")
+    var result = TodoStore.softDeleteTodo(root.store, root.getArchiveText(), id)
+    if (!result.deleted) return
+    // Crash-safe order: persist the Trash copy to todos-archive.json BEFORE
+    // removing the task from todos.json. On crash between writes,
+    // reconcileArchive drops the duplicate on reload with zero data loss.
+    var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+    root.lastArchiveText = archiveJson
+    archiveFile.setText(archiveJson)
+    saveStore(result.updatedStore, "Delete " + prof + "task")
   }
 
   function updateTodo(id, fields) {
@@ -260,6 +303,68 @@ BarWidget {
       var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
       root.lastArchiveText = archiveJson
       root._writeArchiveUntilGone(id, archiveJson, "Delete archived task permanently", 3)
+    })
+    return true
+  }
+
+  // Moves one soft-deleted task from Trash back into the active store with the
+  // same crash-safe write verification as unarchiveTask (or falls back to
+  // gitDeletedTasks for pre-trash git history items).
+  function restoreDeletedTask(id) {
+    if (root._archiveOpInFlight) return false
+    root._archiveOpInFlight = true
+    root.readFile(root.todoFilePath, function(storeRaw) {
+      root.readFile(root.archiveFilePath, function(archiveRaw) {
+        var result = TodoStore.restoreDeleted(TodoStore.normalize(storeRaw), archiveRaw, id)
+        if (!result.restored) {
+          root._archiveOpInFlight = false
+          // Fallback: check historical git-deleted tasks cache
+          var gitList = Array.isArray(root.gitDeletedTasks) ? root.gitDeletedTasks : []
+          for (var gi = 0; gi < gitList.length; gi++) {
+            if (gitList[gi] && String(gitList[gi].id) === String(id)) {
+              root.recoverSingleTask(gitList[gi])
+              return
+            }
+          }
+          return
+        }
+        var storeJson = JSON.stringify(result.updatedStore, null, 2) + "\n"
+        var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+        root.writeFileAndConfirm(todoFile, storeJson, function(ok) {
+          if (!ok) {
+            root._archiveOpInFlight = false
+            return
+          }
+          root._storeHasId(id, function(present) {
+            if (!present) {
+              // The active write did not land: never remove the trash entry.
+              root._archiveOpInFlight = false
+              return
+            }
+            root.store = result.updatedStore
+            root.lastArchiveText = archiveJson
+            root._writeArchiveUntilGone(id, archiveJson, "Restore deleted task", 3, true)
+          })
+        })
+      })
+    })
+    return true
+  }
+
+  // Permanently removes one task from Trash (`deleted[]`). Irreversible except
+  // through git history.
+  function purgeDeletedTask(id) {
+    if (root._archiveOpInFlight) return false
+    root._archiveOpInFlight = true
+    root.readFile(root.archiveFilePath, function(archiveRaw) {
+      var result = TodoStore.purgeDeleted(archiveRaw, id)
+      if (!result.purged) {
+        root._archiveOpInFlight = false
+        return
+      }
+      var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+      root.lastArchiveText = archiveJson
+      root._writeArchiveUntilGone(id, archiveJson, "Delete trashed task permanently", 3, true)
     })
     return true
   }
@@ -415,7 +520,7 @@ BarWidget {
       'mkdir -p "$1" && chmod 700 "$1" 2>/dev/null || true; ' +
       "if [ ! -f \"$2\" ]; then cat << 'EOF' > \"$2\"\n" + root.initialStoreJson + "\nEOF\nfi\n" +
       'chmod 600 "$2" 2>/dev/null || true; ' +
-      '[ -f "$3" ] || echo \'{"version":1,"archived":[]}\' > "$3"; ' +
+      '[ -f "$3" ] || echo \'{"version":1,"archived":[],"deleted":[]}\' > "$3"; ' +
       'chmod 600 "$3" 2>/dev/null || true; ' +
       'if [ ! -f "$4" ] && [ -f "$5" ]; then cp "$5" "$4" 2>/dev/null || true; fi; ' +
       'if [ ! -f "$1/.gitignore" ]; then printf \'bindings.lua\\n*.tmp\\n\' > "$1/.gitignore"; fi; ' +
@@ -527,6 +632,36 @@ BarWidget {
   }
 
   Process {
+    id: gitDeletedScanProc
+    command: [
+      "bash", "-c",
+      'cd "$1" 2>/dev/null || exit 0; ' +
+      'git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0; ' +
+      'git rev-list -n 120 --format="%H|%at|%s" HEAD -- todos.json 2>/dev/null | grep -v "^commit "; ' +
+      'printf "===ARDOISE_BLOBS===\\n"; ' +
+      'git rev-list -n 120 HEAD -- todos.json 2>/dev/null | while IFS= read -r h; do [ -n "$h" ] && printf "%s:todos.json\\n" "$h"; done | git cat-file --batch 2>/dev/null',
+      "_",
+      root.dataDirPath
+    ]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var live = (root.store && Array.isArray(root.store.todos)) ? root.store.todos : []
+        var arcText = root.getArchiveText()
+        var archived = TodoStore.getArchivedTasks(arcText)
+        var trashed = TodoStore.getDeletedTasks(arcText)
+        root.gitDeletedTasks = GitSync.extractDeletedTasksFromBatch(text, live, archived, trashed)
+      }
+    }
+  }
+
+  function scanGitDeletedHistory() {
+    if (!gitDeletedScanProc.running) {
+      gitDeletedScanProc.running = true
+    }
+  }
+
+  Process {
     id: recoverProc
     command: [
       "bash", "-c",
@@ -568,13 +703,18 @@ BarWidget {
             }
           }
 
-          var missing = TodoStore.filterMissingTasks(root.store, { todos: candidateTasks })
+          var missing = TodoStore.filterMissingTasks(root.store, { todos: candidateTasks }, root.getArchiveText())
           if (missing.length > 0) {
             var updated = TodoStore.cloneStore(root.store)
+            var nowMs = Date.now()
             for (var k = 0; k < missing.length; k++) {
               var rec = TodoStore.cloneTask(missing[k])
               if (rec) {
                 rec.done = false
+                rec.updatedAt = nowMs
+                if (rec.profile && rec.profile !== "all" && updated.profiles.indexOf(rec.profile) === -1) {
+                  updated.profiles.push(rec.profile)
+                }
                 updated.todos.push(rec)
               }
             }
@@ -582,6 +722,12 @@ BarWidget {
             var count = missing.length
             var msg = "Recovered " + count + " deleted task" + (count === 1 ? "" : "s")
             root.saveStore(updated, msg + " from " + root.recoveringHash.substring(0, 7))
+            var recArc = TodoStore.reconcileArchive(updated, root.getArchiveText())
+            if (recArc.removedCount > 0) {
+              var recArcJson = JSON.stringify(recArc.updatedArchive, null, 2) + "\n"
+              root.lastArchiveText = recArcJson
+              archiveFile.setText(recArcJson)
+            }
             root.gitRecoverFeedback = msg
             root.gitRecoverCompleted(count, msg, true)
             root.refreshGitHistory()
@@ -643,7 +789,8 @@ BarWidget {
         root.inspectedSnapshotDiff = GitSync.computeSnapshotDiff(
           root.inspectedSnapshotTasks,
           parentTasks,
-          (root.store && Array.isArray(root.store.todos)) ? root.store.todos : []
+          (root.store && Array.isArray(root.store.todos)) ? root.store.todos : [],
+          TodoStore.getArchivedTasks(root.getArchiveText())
         )
       }
     }
@@ -652,7 +799,8 @@ BarWidget {
         root.inspectedSnapshotDiff = GitSync.computeSnapshotDiff(
           root.inspectedSnapshotTasks,
           [],
-          (root.store && Array.isArray(root.store.todos)) ? root.store.todos : []
+          (root.store && Array.isArray(root.store.todos)) ? root.store.todos : [],
+          TodoStore.getArchivedTasks(root.getArchiveText())
         )
       }
     }
@@ -756,8 +904,9 @@ BarWidget {
             var remoteTodos = parts[0].trim()
             var remoteArchive = parts[1].trim()
             if (remoteTodos) {
-              var mergedStore = TodoStore.mergeStores(root.store, remoteTodos)
               var mergedArch = TodoStore.mergeArchives(root.getArchiveText(), remoteArchive)
+              var mergedStore = TodoStore.mergeStores(root.store, remoteTodos, mergedArch)
+              mergedArch = TodoStore.reconcileArchive(mergedStore, mergedArch).updatedArchive
               root.store = mergedStore
               todoFile.setText(JSON.stringify(mergedStore, null, 2) + "\n")
               var json = JSON.stringify(mergedArch, null, 2) + "\n"
@@ -790,6 +939,7 @@ BarWidget {
     }
     gitLogProc.running = true
     gitRemoteProc.running = true
+    root.scanGitDeletedHistory()
   }
 
   function loadMoreGitHistory() {
@@ -870,11 +1020,31 @@ BarWidget {
       return false
     }
     recovered.done = false
+    recovered.updatedAt = Math.max(Date.now(), (Number(task.deletedAt) || 0) + 1)
+    if (recovered.profile && recovered.profile !== "all" && updated.profiles.indexOf(recovered.profile) === -1) {
+      updated.profiles.push(recovered.profile)
+    }
     updated.todos.push(recovered)
     updated.todos.sort(TodoStore.compareTasks)
     var titlePreview = String(task.title || "").substring(0, 25)
     var msg = "Recovered: " + titlePreview
     root.saveStore(updated, "Recover task: " + titlePreview)
+    var recArc = TodoStore.reconcileArchive(updated, root.getArchiveText())
+    if (recArc.removedCount > 0) {
+      var recArcJson = JSON.stringify(recArc.updatedArchive, null, 2) + "\n"
+      root.lastArchiveText = recArcJson
+      archiveFile.setText(recArcJson)
+    }
+    // Immediately prune from cached gitDeletedTasks so UI reflects recovery synchronously
+    if (Array.isArray(root.gitDeletedTasks) && root.gitDeletedTasks.length > 0) {
+      var nextGitDel = []
+      for (var gd = 0; gd < root.gitDeletedTasks.length; gd++) {
+        if (root.gitDeletedTasks[gd] && String(root.gitDeletedTasks[gd].id) !== String(task.id)) {
+          nextGitDel.push(root.gitDeletedTasks[gd])
+        }
+      }
+      root.gitDeletedTasks = nextGitDel
+    }
     root.gitRecoverFeedback = msg
     root.gitRecoverCompleted(1, msg, true)
     root.refreshGitHistory()
@@ -996,7 +1166,7 @@ BarWidget {
       root.maybeReconcileArchive()
     }
     onLoadFailed: {
-      root.lastArchiveText = "{\"version\":1,\"archived\":[]}"
+      root.lastArchiveText = "{\"version\":1,\"archived\":[],\"deleted\":[]}"
       root._archiveLoaded = true
     }
     onSaved: root._completeWrite(true)
@@ -1245,9 +1415,14 @@ BarWidget {
       if (isNaN(id)) return "invalid_id"
       var task = TodoStore.getTaskById(root.store, id)
       if (task) return JSON.stringify(task)
-      var arc = TodoStore.getArchivedTasks(root.getArchiveText())
+      var arcText = root.getArchiveText()
+      var arc = TodoStore.getArchivedTasks(arcText)
       for (var i = 0; i < arc.length; i++) {
         if (arc[i] && String(arc[i].id) === String(id)) return JSON.stringify(arc[i])
+      }
+      var allDel = root.getAllDeletedTasks()
+      for (var j = 0; j < allDel.length; j++) {
+        if (allDel[j] && String(allDel[j].id) === String(id)) return JSON.stringify(allDel[j])
       }
       return "not_found"
     }
@@ -1267,6 +1442,13 @@ BarWidget {
     function archiveCount(): string { return String(TodoStore.getArchivedCount(root.getArchiveText())) }
     function unarchive(id: string): string { return root.unarchiveTask(id) ? "ok" : "busy" }
     function purgeArchived(id: string): string { return root.purgeArchivedTask(id) ? "ok" : "busy" }
+    function deleted(): string { return JSON.stringify(TodoStore.getDeletedTasks(root.getArchiveText())) }
+    function deletedCount(): string { return String(TodoStore.getDeletedCount(root.getArchiveText())) }
+    function searchDeleted(queryStr: string): string {
+      return JSON.stringify(TodoStore.filterDeletedTasks(root.getAllDeletedTasks(), queryStr || ""))
+    }
+    function restoreDeleted(id: string): string { return root.restoreDeletedTask(id) ? "ok" : "busy" }
+    function purgeDeleted(id: string): string { return root.purgeDeletedTask(id) ? "ok" : "busy" }
     function gitHistory(): string { return root.lastGitLog || "[]" }
     function gitRollback(hashStr: string): string { root.rollbackToCommit(hashStr); return "ok" }
     function gitRecover(hashStr: string): string { root.recoverFromCommit(hashStr); return "ok" }
@@ -1274,7 +1456,7 @@ BarWidget {
     function gitSetRemote(urlStr: string): string { return root.setRemoteUrl(urlStr) }
     function gitGetRemote(): string { return root.remoteUrl }
     function gitSearch(queryStr: string): string {
-      return JSON.stringify(GitSync.filterSnapshots(root.gitSnapshots, queryStr || ""))
+      return JSON.stringify(GitSync.filterSnapshots(root.gitSnapshots, queryStr || "", root.gitDeletedTasks))
     }
     function gitSnapshotWarning(): string { return root.gitSnapshotWarning || "" }
     function gitDisableSigning(): string { root.disableLocalSigning(); return "ok" }
