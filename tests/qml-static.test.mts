@@ -2498,6 +2498,53 @@ test("Soft-Delete Trash, Archive Tabs & Git Deleted-History Contracts", () => {
   );
 });
 
+test("QuickAdd Title Error Focus & Hover Distinction Contract", () => {
+  const quickAdd = fs.readFileSync(path.join(repoDir, "QuickAdd.qml"), "utf8");
+  const design = fs.readFileSync(path.join(repoDir, "DESIGN.md"), "utf8");
+
+  const bgStart = quickAdd.indexOf("id: taskInputBg");
+  assert.ok(bgStart !== -1, "QuickAdd taskInput must define taskInputBg BorderSurface");
+  const bgEnd = quickAdd.indexOf("onAccepted:", bgStart);
+  const bgBlock = quickAdd.slice(bgStart, bgEnd);
+
+  // When hasError is true, borderSpec must distinguish activeFocus, isNavFocused, hovered, and idle
+  assert.ok(
+    bgBlock.includes("? Border.flat(errorColor, 2)") &&
+      bgBlock.includes("? Border.flat(Color.accent, 1)") &&
+      bgBlock.includes("? Border.flat(errorColor, 1)") &&
+      bgBlock.includes(": Border.flat(Util.alpha(errorColor, 0.5), 1)"),
+    "QuickAdd taskInputBg must differentiate activeFocus (2px urgent), isNavFocused (1px accent), hovered (1px full urgent), and idle (1px muted urgent) when hasError is true"
+  );
+
+  // Fill color must also keep a visible urgent tint on error states and step up on nav/hover
+  assert.ok(
+    bgBlock.includes("(isNavFocused && taskInput.hovered) ? 0.10 : (taskInput.hovered ? 0.08 : (isNavFocused ? 0.06 : 0.03))"),
+    "QuickAdd taskInputBg must preserve urgent fill progression across idle, nav-focused, and hovered error states"
+  );
+
+  // Direct pointer focus on title or notes must sync focusSection; clearDraft must clear showTitleError
+  assert.ok(
+    quickAdd.includes("showTitleError = false\n    draftTitle = \"\""),
+    "QuickAdd clearDraft() must reset showTitleError"
+  );
+  assert.ok(
+    quickAdd.includes('onActiveFocusChanged:\n            if (activeFocus)') ||
+      quickAdd.includes('onActiveFocusChanged: {\n            if (activeFocus) {\n              root.focusSection = "title"'),
+    "QuickAdd taskInput.onActiveFocusChanged must synchronize root.focusSection = 'title'"
+  );
+  assert.ok(
+    quickAdd.includes('onEditorActiveFocusChanged: {\n              if (editorActiveFocus) {\n                root.focusSection = "notes"'),
+    "QuickAdd descNotesArea.onEditorActiveFocusChanged must synchronize root.focusSection = 'notes'"
+  );
+
+  // DESIGN.md must document the 4-state error border/fill contract
+  assert.ok(
+    design.includes("Border.flat(Color.accent, 1)") &&
+      design.includes("Util.alpha(errorColor, 0.5)"),
+    "DESIGN.md must stay synced with QuickAdd taskInput's 4-state error focus/hover styling"
+  );
+});
+
 
 
 

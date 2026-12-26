@@ -61,6 +61,7 @@ Item {
   readonly property bool hasDraft: draftTitle.trim().length > 0 || draftDescription.trim().length > 0 || draftDueDate.trim().length > 0 || draftReminder.trim().length > 0 || (draftReminders && draftReminders.length > 0)
 
   property bool showTitleError: false
+  readonly property alias titleInput: taskInput
   readonly property var parsedInput: TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
   readonly property bool hasValidTitle: Boolean(parsedInput && parsedInput.title && parsedInput.title.trim().length > 0)
   readonly property bool canSubmit: hasValidTitle
@@ -324,6 +325,7 @@ Item {
 
   function clearDraft() {
     closeAutocomplete()
+    showTitleError = false
     draftTitle = ""
     draftDescription = ""
     draftProfile = ""
@@ -1132,13 +1134,23 @@ Item {
           topPadding: Style.space(8)
           bottomPadding: Style.space(8)
           background: BorderSurface {
+            id: taskInputBg
             readonly property bool isNavFocused: (root.focusSection === "title") && !taskInput.activeFocus
             readonly property bool hasError: root.showTitleError || (taskInput.text.trim().length > 0 && !root.hasValidTitle)
+            readonly property color errorColor: Color.urgent || "#d20f39"
             color: taskInput.activeFocus
-              ? Util.alpha(hasError ? (Color.urgent || "#d20f39") : Color.accent, 0.08)
-              : Style.controlFill(false, taskInput.hovered, Color.foreground, Color.accent)
+              ? Util.alpha(hasError ? errorColor : Color.accent, hasError ? 0.10 : 0.08)
+              : (hasError
+                  ? Util.alpha(errorColor, (isNavFocused && taskInput.hovered) ? 0.10 : (taskInput.hovered ? 0.08 : (isNavFocused ? 0.06 : 0.03)))
+                  : Style.controlFill(false, taskInput.hovered, Color.foreground, Color.accent))
             borderSpec: hasError
-              ? Border.flat(Color.urgent || "#d20f39", taskInput.activeFocus ? 2 : 1)
+              ? (taskInput.activeFocus
+                  ? Border.flat(errorColor, 2)
+                  : (isNavFocused
+                      ? Border.flat(Color.accent, 1)
+                      : (taskInput.hovered
+                          ? Border.flat(errorColor, 1)
+                          : Border.flat(Util.alpha(errorColor, 0.5), 1))))
               : (taskInput.activeFocus
                   ? Border.flat(Color.accent, 2)
                   : (isNavFocused
@@ -1230,6 +1242,7 @@ Item {
           }
           onActiveFocusChanged: {
             if (activeFocus) {
+              root.focusSection = "title"
               root.checkAutocompleteAtCursor()
             } else {
               root.closeAutocomplete()
@@ -1580,6 +1593,11 @@ Item {
             width: parent.width
             placeholderText: "Add note / description (Shift+Enter for newline)..."
             isNavFocused: (root.focusSection === "notes") && !editorActiveFocus
+            onEditorActiveFocusChanged: {
+              if (editorActiveFocus) {
+                root.focusSection = "notes"
+              }
+            }
             onSubmitted: root.submit()
             onEscapePressed: {
               taskInput.focus = false
