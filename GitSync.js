@@ -404,6 +404,12 @@ function computeSnapshotDiff(snapshotTasks, parentTasks, liveTasks, archivedTask
       summary.added++
     } else {
       var pTask = pMap.get(idStr)
+      var pDue = pTask.dueDate || null
+      var tDue = task.dueDate || null
+      var pRems = JSON.stringify(pTask.reminders || [])
+      var tRems = JSON.stringify(task.reminders || [])
+      var pTags = JSON.stringify(pTask.tags || [])
+      var tTags = JSON.stringify(task.tags || [])
       if (!pTask.done && task.done) {
         diffStatus = "completed"
         summary.completed++
@@ -414,15 +420,18 @@ function computeSnapshotDiff(snapshotTasks, parentTasks, liveTasks, archivedTask
         pTask.title !== task.title ||
         pTask.description !== task.description ||
         pTask.profile !== task.profile ||
-        JSON.stringify(pTask.tags || []) !== JSON.stringify(task.tags || []) ||
-        pTask.reminder !== task.reminder
+        pTags !== tTags ||
+        pDue !== tDue ||
+        pTask.reminder !== task.reminder ||
+        pRems !== tRems
       ) {
         diffStatus = "modified"
         summary.modified++
         if (pTask.title !== task.title) diffDetail = "title"
         else if (pTask.description !== task.description) diffDetail = "notes"
         else if (pTask.profile !== task.profile) diffDetail = "profile"
-        else if (pTask.reminder !== task.reminder) diffDetail = "reminder"
+        else if (pDue !== tDue) diffDetail = "due"
+        else if (pTask.reminder !== task.reminder || pRems !== tRems) diffDetail = "reminder"
         else diffDetail = "tags"
       } else {
         diffStatus = "unchanged"

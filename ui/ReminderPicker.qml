@@ -370,7 +370,7 @@ Item {
   Rectangle {
     id: card
     anchors.centerIn: parent
-    width: Math.min(Style.space(350), parent.width - Style.space(16))
+    width: Math.min(Style.space(380), parent.width - Style.space(16))
     height: Math.min(contentCol.implicitHeight + Style.space(24), parent.height - Style.space(16))
     radius: Style.cornerRadius
     color: Color.menu.background

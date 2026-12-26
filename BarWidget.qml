@@ -52,7 +52,19 @@ BarWidget {
   property string gitSnapshotWarning: ""
   property string lastCommitError: ""
   property string recoveringHash: ""
+  property string rollingBackHash: ""
   property string inspectingHash: ""
+  property bool isInspectingSnapshot: false
+  property string _activeInspectHash: ""
+  property string _pendingInspectHash: ""
+  property var _pendingSnapshotTasks: []
+  property var _pendingParentTasks: []
+  property bool _snapExited: false
+  property bool _snapStreamDone: false
+  property int _snapExitCode: 0
+  property bool _parentExited: false
+  property bool _parentStreamDone: false
+  property int _parentExitCode: 0
   property var inspectedSnapshotTasks: []
   property var inspectedSnapshotDiff: null
   property string lastArchiveText: ""
@@ -746,62 +758,164 @@ BarWidget {
     }
   }
 
+  function _startInspectForHash(h) {
+    root._activeInspectHash = h
+    root._pendingSnapshotTasks = []
+    root._pendingParentTasks = []
+    root._snapExited = false
+    root._snapStreamDone = false
+    root._snapExitCode = 0
+    root._parentExited = false
+    root._parentStreamDone = false
+    root._parentExitCode = 0
+    root.isInspectingSnapshot = true
+    inspectSnapshotProc.running = true
+  }
+
+  function _launchNextQueuedInspect() {
+    var nextHash = root._pendingInspectHash
+    root._pendingInspectHash = ""
+    if (nextHash && nextHash === root.inspectingHash) {
+      root._activeInspectHash = nextHash
+      root.isInspectingSnapshot = true
+      Qt.callLater(function() {
+        if (root._activeInspectHash === root.inspectingHash && !inspectSnapshotProc.running && !inspectParentSnapshotProc.running) {
+          root._startInspectForHash(root._activeInspectHash)
+        }
+      })
+      return true
+    }
+    return false
+  }
+
+  function _maybeFinishSnapStep() {
+    if (!root._snapExited || !root._snapStreamDone) return
+    if (root._pendingInspectHash || root._activeInspectHash !== root.inspectingHash) {
+      if (!root._launchNextQueuedInspect()) {
+        root.isInspectingSnapshot = false
+      }
+      return
+    }
+    if (root._snapExitCode === 0 && root.inspectingHash) {
+      root._pendingParentTasks = []
+      root._parentExited = false
+      root._parentStreamDone = false
+      root._parentExitCode = 0
+      inspectParentSnapshotProc.running = true
+    } else {
+      root.inspectedSnapshotTasks = []
+      root.inspectedSnapshotDiff = null
+      root.isInspectingSnapshot = false
+    }
+  }
+
+  function _maybeFinishParentStep() {
+    if (!root._parentExited || !root._parentStreamDone) return
+    if (root._pendingInspectHash || root._activeInspectHash !== root.inspectingHash) {
+      if (!root._launchNextQueuedInspect()) {
+        root.isInspectingSnapshot = false
+      }
+      return
+    }
+    var snapTasks = Array.isArray(root._pendingSnapshotTasks) ? root._pendingSnapshotTasks : []
+    var parentTasks = (root._parentExitCode === 0 && Array.isArray(root._pendingParentTasks)) ? root._pendingParentTasks : []
+    root.inspectedSnapshotTasks = snapTasks
+    root.inspectedSnapshotDiff = GitSync.computeSnapshotDiff(
+      snapTasks,
+      parentTasks,
+      (root.store && Array.isArray(root.store.todos)) ? root.store.todos : [],
+      TodoStore.getArchivedTasks(root.getArchiveText())
+    )
+    root.isInspectingSnapshot = false
+  }
+
   Process {
     id: inspectSnapshotProc
-    command: ["git", "-C", root.dataDirPath, "show", root.inspectingHash + ":todos.json"]
+    command: ["git", "-C", root.dataDirPath, "show", root._activeInspectHash + ":todos.json"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        try {
-          var parsed = JSON.parse(text)
-          root.inspectedSnapshotTasks = (parsed && Array.isArray(parsed.todos)) ? parsed.todos : []
-        } catch (_) {
-          root.inspectedSnapshotTasks = []
+        if (root._activeInspectHash === root.inspectingHash) {
+          try {
+            var parsed = JSON.parse(text)
+            root._pendingSnapshotTasks = (parsed && Array.isArray(parsed.todos)) ? parsed.todos : []
+          } catch (_) {
+            root._pendingSnapshotTasks = []
+          }
         }
-        if (root.inspectingHash) {
-          inspectParentSnapshotProc.running = true
-        } else {
-          root.inspectedSnapshotDiff = null
-        }
+        root._snapStreamDone = true
+        root._maybeFinishSnapStep()
       }
     }
     onExited: function(code) {
-      if (code !== 0) {
-        root.inspectedSnapshotTasks = []
-        root.inspectedSnapshotDiff = null
-      }
+      root._snapExitCode = code
+      root._snapExited = true
+      root._maybeFinishSnapStep()
     }
   }
 
   Process {
     id: inspectParentSnapshotProc
-    command: ["git", "-C", root.dataDirPath, "show", root.inspectingHash + "^:todos.json"]
+    command: ["git", "-C", root.dataDirPath, "show", root._activeInspectHash + "^:todos.json"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        var parentTasks = []
-        try {
-          var parsed = JSON.parse(text)
-          parentTasks = (parsed && Array.isArray(parsed.todos)) ? parsed.todos : []
-        } catch (_) {
-          parentTasks = []
+        if (root._activeInspectHash === root.inspectingHash) {
+          try {
+            var parsed = JSON.parse(text)
+            root._pendingParentTasks = (parsed && Array.isArray(parsed.todos)) ? parsed.todos : []
+          } catch (_) {
+            root._pendingParentTasks = []
+          }
         }
-        root.inspectedSnapshotDiff = GitSync.computeSnapshotDiff(
-          root.inspectedSnapshotTasks,
-          parentTasks,
-          (root.store && Array.isArray(root.store.todos)) ? root.store.todos : [],
-          TodoStore.getArchivedTasks(root.getArchiveText())
-        )
+        root._parentStreamDone = true
+        root._maybeFinishParentStep()
       }
     }
     onExited: function(code) {
-      if (code !== 0) {
-        root.inspectedSnapshotDiff = GitSync.computeSnapshotDiff(
-          root.inspectedSnapshotTasks,
-          [],
-          (root.store && Array.isArray(root.store.todos)) ? root.store.todos : [],
-          TodoStore.getArchivedTasks(root.getArchiveText())
-        )
+      root._parentExitCode = code
+      root._parentExited = true
+      root._maybeFinishParentStep()
+    }
+  }
+
+  Process {
+    id: rollbackProc
+    command: [
+      "bash", "-c",
+      'cd "$1" && ' +
+      'git checkout "$2" -- todos.json && ' +
+      'if git cat-file -e "$2:todos-archive.json" 2>/dev/null; then ' +
+      '  git checkout "$2" -- todos-archive.json && git add todos.json todos-archive.json; ' +
+      'else ' +
+      '  git add todos.json; ' +
+      'fi && ' +
+      'if ! git diff --cached --quiet; then ' +
+      '  printf \'[%s] Restored snapshot %s\\n\' "$3" "${2:0:7}" | git commit -F -; ' +
+      'fi',
+      "_",
+      root.dataDirPath,
+      root.rollingBackHash,
+      root.deviceName
+    ]
+    stderr: StdioCollector {
+      id: rollbackStderr
+      waitForEnd: true
+    }
+    onExited: function(code) {
+      var h = root.rollingBackHash
+      root.rollingBackHash = ""
+      todoFile.reload()
+      archiveFile.reload()
+      if (code === 0) {
+        root.refreshGitHistory()
+        root.reinspectCurrentSnapshot()
+        var rollbackMsg = "Rolled back to " + h.substring(0, 7)
+        root.gitRollbackCompleted(h, rollbackMsg, true)
+      } else {
+        var err = rollbackStderr ? rollbackStderr.text.trim() : ""
+        var errMsg = err ? GitSync.diagnoseSnapshotError(err, code) : ("Rollback failed (code " + code + ")")
+        root.gitRollbackCompleted(h, errMsg, false)
       }
     }
   }
@@ -978,22 +1092,9 @@ BarWidget {
     if (!hashStr) return
     var h = String(hashStr).trim()
     if (!/^[0-9a-fA-F]{4,40}$/.test(h)) return
-    Quickshell.execDetached([
-      "bash", "-c",
-      'cd "$1" && git checkout "$2" -- todos.json todos-archive.json && printf \'[%s] Restored snapshot %s\\n\' "$3" "${2:0:7}" | git commit -F -',
-      "_",
-      root.dataDirPath,
-      h,
-      root.deviceName
-    ])
-    var rollbackMsg = "Rolled back to " + h.substring(0, 7)
-    root.gitRollbackCompleted(h, rollbackMsg, true)
-    Qt.callLater(function() {
-      todoFile.reload()
-      archiveFile.reload()
-      root.refreshGitHistory()
-      root.reinspectCurrentSnapshot()
-    })
+    if (rollbackProc.running) return
+    root.rollingBackHash = h
+    rollbackProc.running = true
   }
 
   function recoverFromCommit(hashStr) {
@@ -1053,14 +1154,23 @@ BarWidget {
   }
 
   function reinspectCurrentSnapshot() {
-    if (root.inspectingHash) {
-      inspectSnapshotProc.running = true
+    if (!root.inspectingHash) return
+    var h = root.inspectingHash
+    root.isInspectingSnapshot = true
+    if (inspectSnapshotProc.running || inspectParentSnapshotProc.running) {
+      root._pendingInspectHash = h
+      return
     }
+    root._pendingInspectHash = ""
+    root._startInspectForHash(h)
   }
 
   function inspectSnapshot(hashStr) {
     if (!hashStr) {
       root.inspectingHash = ""
+      root._pendingInspectHash = ""
+      root._activeInspectHash = ""
+      root.isInspectingSnapshot = false
       root.inspectedSnapshotTasks = []
       root.inspectedSnapshotDiff = null
       return
@@ -1068,13 +1178,26 @@ BarWidget {
     var h = String(hashStr).trim()
     if (!/^[0-9a-fA-F]{4,40}$/.test(h)) {
       root.inspectingHash = ""
+      root._pendingInspectHash = ""
+      root._activeInspectHash = ""
+      root.isInspectingSnapshot = false
       root.inspectedSnapshotTasks = []
       root.inspectedSnapshotDiff = null
       return
     }
-    if (root.inspectingHash === h && inspectSnapshotProc.running) return
+    var hashChanged = (root.inspectingHash !== h)
     root.inspectingHash = h
-    inspectSnapshotProc.running = true
+    if (hashChanged) {
+      root.inspectedSnapshotTasks = []
+      root.inspectedSnapshotDiff = null
+    }
+    root.isInspectingSnapshot = true
+    if (inspectSnapshotProc.running || inspectParentSnapshotProc.running) {
+      root._pendingInspectHash = h
+      return
+    }
+    root._pendingInspectHash = ""
+    root._startInspectForHash(h)
   }
 
   function syncWithRemote(silent) {

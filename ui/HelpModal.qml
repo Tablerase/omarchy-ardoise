@@ -9,6 +9,7 @@ Rectangle {
   id: root
 
   property bool isOpen: false
+  property real contentMargin: Style.space(12)
   property var bar: null
   property color barForeground: root.bar ? root.bar.foreground : Color.foreground
   readonly property color secondaryText: TodoStore.getReadableSecondary(root.color, Color.muted, root.barForeground)
@@ -245,34 +246,40 @@ Rectangle {
     onWheel: function(wheel) { wheel.accepted = true }
   }
 
-  Column {
+  Item {
     anchors.fill: parent
-    anchors.margins: Style.space(12)
-    spacing: Style.space(8)
+    anchors.margins: root.contentMargin
 
-    // Modal header
-    Item {
-      width: parent.width
-      implicitHeight: Math.max(helpTitle.implicitHeight, closeHelpBtn.implicitHeight)
+    Column {
+      id: helpTopSection
+      anchors.top: parent.top
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
-      Text {
-        id: helpTitle
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
-        text: "󰞋 Keyboard & Vim Shortcuts"
-        color: root.barForeground
-        font.family: root.bar ? root.bar.fontFamily : Style.font.family
-        font.pixelSize: Style.font.subtitle
-        font.bold: true
-      }
+      // Modal header
+      Item {
+        width: parent.width
+        implicitHeight: Math.max(helpTitle.implicitHeight, closeHelpBtn.implicitHeight)
 
-      PanelActionButton {
-        id: closeHelpBtn
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        size: Style.space(24)
-        iconText: "󰅖"
-        fontSize: Style.font.caption
+        Text {
+          id: helpTitle
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          text: "󰞋 Keyboard & Vim Shortcuts"
+          color: root.barForeground
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.subtitle
+          font.bold: true
+        }
+
+        PanelActionButton {
+          id: closeHelpBtn
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          size: Style.space(26)
+          iconText: "󰅖"
+          fontSize: Style.font.subtitle
         fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
         foreground: (root.focusSection === "close") ? (root.bar ? root.bar.urgent : Color.urgent) : Color.muted
         hoverColor: root.bar ? root.bar.urgent : Color.urgent
@@ -436,13 +443,18 @@ Rectangle {
       }
     }
 
-    PanelSeparator { width: parent.width }
+      PanelSeparator { width: parent.width }
+    }
 
     // Filtered list of shortcuts
     Flickable {
       id: helpFlickable
-      width: parent.width
-      height: Math.max(Style.space(120), parent.height - y - helpFooterSep.implicitHeight - helpFooterHint.implicitHeight - Style.space(16))
+      anchors.top: helpTopSection.bottom
+      anchors.topMargin: Style.space(8)
+      anchors.bottom: helpBottomSection.top
+      anchors.bottomMargin: Style.space(8)
+      anchors.left: parent.left
+      anchors.right: parent.right
       contentWidth: width
       contentHeight: helpListCol.implicitHeight
       clip: true
@@ -773,19 +785,27 @@ Rectangle {
       }
     }
 
-    PanelSeparator {
-      id: helpFooterSep
-      width: parent.width
-    }
+    Column {
+      id: helpBottomSection
+      anchors.bottom: parent.bottom
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
-    Text {
-      id: helpFooterHint
-      width: parent.width
-      horizontalAlignment: Text.AlignHCenter
-      text: "Press Esc or " + root.helpShortcutHint + " to close"
-      color: root.secondaryText
-      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-      font.pixelSize: Style.space(9)
+      PanelSeparator {
+        id: helpFooterSep
+        width: parent.width
+      }
+
+      Text {
+        id: helpFooterHint
+        width: parent.width
+        horizontalAlignment: Text.AlignHCenter
+        text: "Press Esc or " + root.helpShortcutHint + " to close"
+        color: root.secondaryText
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.space(9)
+      }
     }
   }
 }
