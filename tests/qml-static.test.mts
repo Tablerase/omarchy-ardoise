@@ -2743,6 +2743,91 @@ test("Uniform Panel Sizing, Zero-Double-Padding Modals & Git/Archive Hardening C
   );
 });
 
+test("Title Marquee & Mouse/Keyboard Reveal: MarqueeText component, panel/modal wiring, and DESIGN.md sync", () => {
+  const marqueePath = path.join(repoDir, "ui", "MarqueeText.qml");
+  assert.ok(fs.existsSync(marqueePath), "ui/MarqueeText.qml must exist");
+
+  const marquee = fs.readFileSync(marqueePath, "utf8");
+  const panelContent = fs.readFileSync(path.join(repoDir, "PanelContent.qml"), "utf8");
+  const archiveModal = fs.readFileSync(path.join(repoDir, "ui", "ArchiveModal.qml"), "utf8");
+  const gitModal = fs.readFileSync(path.join(repoDir, "ui", "GitModal.qml"), "utf8");
+  const contextMenu = fs.readFileSync(path.join(repoDir, "ui", "ContextActionMenu.qml"), "utf8");
+  const design = fs.readFileSync(path.join(repoDir, "DESIGN.md"), "utf8");
+
+  // 1. MarqueeText safety, motion choreography, edge fades, reduceMotion, RTL, and lazy tooltip
+  assert.ok(
+    marquee.includes("property int textFormat: Text.PlainText") &&
+      marquee.includes("textFormat: root.textFormat"),
+    "MarqueeText must default to Text.PlainText for untrusted task titles"
+  );
+  assert.ok(
+    marquee.includes("!Style.reduceMotion") &&
+      marquee.includes("Style.duration(root._panDurationMs)") &&
+      marquee.includes("Style.duration(root._returnDurationMs)") &&
+      marquee.includes("Style.duration(root.resetDurationMs)") &&
+      marquee.includes("easing.type: Easing.Linear") &&
+      marquee.includes("easing.type: Easing.OutCubic"),
+    "MarqueeText must honor Style.reduceMotion and Style.duration with Linear pan and OutCubic return/reset"
+  );
+  assert.ok(
+    marquee.includes("LayoutMirroring.enabled") &&
+      marquee.includes("id: leftFade") &&
+      marquee.includes("id: rightFade") &&
+      marquee.includes("property color fadeColor:") &&
+      marquee.includes("onTextChanged:") &&
+      marquee.includes("root._resetImmediate()"),
+    "MarqueeText must support RTL mirroring, opaque fadeColor edge fades, and immediate reset on pooled text changes"
+  );
+  assert.ok(
+    marquee.includes("id: tooltipLoader") &&
+      marquee.includes("active: root._wantsTooltip") &&
+      marquee.includes("PanelToolTip {"),
+    "MarqueeText must lazy-load its optional PanelToolTip on hover"
+  );
+
+  // 2. PanelContent uses Ui.MarqueeText for task titles with keyboardNavActive and opaque focusedRowColor
+  assert.ok(
+    panelContent.includes("property bool keyboardNavActive: false") &&
+      panelContent.includes("readonly property color focusedRowColor:") &&
+      panelContent.includes("Ui.MarqueeText {") &&
+      panelContent.includes("fadeColor: root.focusedRowColor") &&
+      panelContent.includes("&& root.keyboardNavActive") &&
+      panelContent.includes("&& !(titleHover.hovered || titleClickArea.containsMouse)"),
+    "PanelContent must render titleLabel via Ui.MarqueeText gated on keyboardNavActive and non-hover mouse state"
+  );
+
+  // 3. ArchiveModal (Completed + Deleted) and GitModal (Snapshots + Preview) wire MarqueeText with keyboard marquee + mouse tooltip
+  assert.ok(
+    (archiveModal.match(/\bMarqueeText\s*\{/g) || []).length === 2 &&
+      archiveModal.includes("property bool keyboardNavActive: false") &&
+      archiveModal.includes("readonly property color selectedRowColor:") &&
+      archiveModal.includes("tooltipEnabled: true"),
+    "ArchiveModal must use MarqueeText on both Completed and Deleted tabs with keyboardNavActive and hover tooltips"
+  );
+  assert.ok(
+    (gitModal.match(/\bMarqueeText\s*\{/g) || []).length === 2 &&
+      gitModal.includes("property bool keyboardNavActive: false") &&
+      gitModal.includes("readonly property color selectedRowColor:") &&
+      gitModal.includes("readonly property color previewSelectedRowColor:") &&
+      gitModal.includes("tooltipEnabled: true"),
+    "GitModal must use MarqueeText on both snapshot commit titles and preview task rows with keyboardNavActive and hover tooltips"
+  );
+  assert.ok(
+    contextMenu.includes("MarqueeText {") &&
+      contextMenu.includes("marqueeActive: false") &&
+      contextMenu.includes("tooltipEnabled: true"),
+    "ContextActionMenu header must use MarqueeText for mouse hover tooltip without unsolicited header motion"
+  );
+
+  // 4. DESIGN.md documentation sync
+  assert.ok(
+    design.includes("ui/MarqueeText.qml") &&
+      design.includes("keyboardNavActive") &&
+      design.includes("focusedRowColor"),
+    "DESIGN.md must document ui/MarqueeText.qml, keyboard-focus marquee, and mouse-hover tooltip separation"
+  );
+});
+
 
 
 

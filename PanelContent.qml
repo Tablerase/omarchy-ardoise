@@ -72,11 +72,20 @@ Item {
     Color.popups.background.b * (1 - Color.menu.selectedBackground.a) + Color.menu.selectedBackground.b * Color.menu.selectedBackground.a,
     1.0
   )
+  // Opaque composite of focused-row accent tint (12%) over the card base for
+  // title marquee edge fades during keyboard navigation.
+  readonly property color focusedRowColor: Qt.rgba(
+    Color.popups.background.r * 0.88 + Color.accent.r * 0.12,
+    Color.popups.background.g * 0.88 + Color.accent.g * 0.12,
+    Color.popups.background.b * 0.88 + Color.accent.b * 0.12,
+    1.0
+  )
 
   property string currentFilter: "all"
   property var expandedTaskId: -1
   property bool expandedViaKeyboard: false
   property bool mouseMovementDetected: false
+  property bool keyboardNavActive: false
   property bool addingProfile: false
   property string shortcutState: "active"
   property string detectedShortcut: root.detectedPanelShortcut
@@ -356,7 +365,9 @@ Item {
   }
 
   function handleEscape() {
-    return Logic.handleEscape(root)
+    var handled = Logic.handleEscape(root)
+    if (handled) root.keyboardNavActive = true
+    return handled
   }
 
   onVisibleChanged: {
@@ -367,6 +378,7 @@ Item {
       expandedTaskId = -1
       expandedViaKeyboard = false
       mouseMovementDetected = false
+      keyboardNavActive = false
       cursorActive = false
       focusSection = "tasks"
       showKeyHelp = false
@@ -385,6 +397,7 @@ Item {
       closeTaskSearch()
     } else {
       mouseMovementDetected = false
+      keyboardNavActive = false
       expandedViaKeyboard = false
       if (root.bindingsFilePath && loadBindingsProc) {
         loadBindingsProc.running = true
@@ -408,6 +421,7 @@ Item {
   onShowGitModalChanged: {
     if (showGitModal) {
       if (typeof gitModal !== "undefined" && gitModal) {
+        gitModal.keyboardNavActive = root.keyboardNavActive
         gitModal.open()
       }
     } else {
@@ -420,6 +434,7 @@ Item {
   onShowArchiveModalChanged: {
     if (showArchiveModal) {
       if (typeof archiveModal !== "undefined" && archiveModal) {
+        archiveModal.keyboardNavActive = root.keyboardNavActive
         archiveModal.open()
       }
     } else {
@@ -512,6 +527,7 @@ Item {
   }
 
   function handleMove(dx, dy) {
+    root.keyboardNavActive = true
     Logic.handleMove(root, dx, dy, TodoStore)
   }
 
@@ -519,10 +535,12 @@ Item {
 
   function handleActivate() {
     if (root._suppressActivateOnReturn) return
+    root.keyboardNavActive = true
     Logic.handleActivate(root, TodoStore)
   }
 
   function handleReturn() {
+    root.keyboardNavActive = true
     if (root.showTaskMenu) {
       Logic.handleReturn(root, TodoStore)
       return
@@ -589,10 +607,12 @@ Item {
   }
 
   function handleTextKey(text) {
+    root.keyboardNavActive = true
     Logic.handleTextKey(root, text, TodoStore)
   }
 
   function handleTab(direction) {
+    root.keyboardNavActive = true
     return Logic.handleTab(root, direction, TodoStore)
   }
 
@@ -1195,6 +1215,9 @@ Item {
 
   // ---- Archive browser (d) ---------------------------------------------------
   function openArchiveModal() {
+    if (typeof archiveBtnHover !== "undefined" && archiveBtnHover && archiveBtnHover.hovered) {
+      root.keyboardNavActive = false
+    }
     root.savePendingNotes()
     root.releaseFocus()
     root.showArchiveModal = true
@@ -1449,6 +1472,7 @@ Item {
           hoverColor: Color.accent
           tooltipText: ""
           onClicked: {
+            root.keyboardNavActive = false
             root.showGitModal = !root.showGitModal
             if (!root.showGitModal) {
               root.releaseFocus()
@@ -2175,6 +2199,7 @@ Item {
             root.footerButtonIndex = 0
           }
           root.cursorActive = true
+          root.keyboardNavActive = true
           root.releaseFocus()
         }
 
@@ -2189,6 +2214,7 @@ Item {
             root.footerButtonIndex = 0
           }
           root.cursorActive = true
+          root.keyboardNavActive = true
           root.releaseFocus()
         }
 
@@ -2203,6 +2229,7 @@ Item {
             root.footerButtonIndex = 0
           }
           root.cursorActive = true
+          root.keyboardNavActive = true
           root.releaseFocus()
         }
 
@@ -2704,6 +2731,7 @@ Item {
 
               function toggleExpand() {
                 root.savePendingNotes()
+                root.keyboardNavActive = false
                 root.cursorIndex = delegateRoot.index
                 root.focusSection = "tasks"
                 root.cursorActive = true
@@ -2730,6 +2758,9 @@ Item {
                 onPositionChanged: {
                   if (!root.mouseMovementDetected) {
                     root.mouseMovementDetected = true
+                  }
+                  if (root.keyboardNavActive) {
+                    root.keyboardNavActive = false
                   }
                 }
                 onClicked: {
@@ -2803,6 +2834,7 @@ Item {
                       barForeground: root.barForeground
                       warningColor: root.warningColor
                       onClicked: {
+                        root.keyboardNavActive = false
                         root.cursorIndex = delegateRoot.index
                         root.focusSection = "tasks"
                         root.toggleTodo(itemRow.modelData.id)
@@ -2921,10 +2953,11 @@ Item {
                     }
 
                     // Title text (stretches cleanly between checkBtn and profInlineLabel/rowActions)
-                    // Collapsed: one line, elided, full text on hover. Expanded:
-                    // wraps across the full drawer width so the whole title is
+                    // Collapsed: one line, elided, full text via tooltip on mouse hover
+                    // and gentle left-panning marquee on sustained keyboard focus.
+                    // Expanded: wraps across the full drawer width so the whole title is
                     // readable instead of truncated.
-                    Text {
+                    Ui.MarqueeText {
                       id: titleLabel
                       visible: root.editingTaskId !== itemRow.modelData.id
                       anchors.left: checkBtn.right
@@ -2941,6 +2974,16 @@ Item {
                       font.bold: itemRow.isHeaderFocused
                       wrapMode: itemRow.isExpanded ? Text.Wrap : Text.NoWrap
                       elide: itemRow.isExpanded ? Text.ElideNone : Text.ElideRight
+                      marqueeActive: itemRow.isHeaderFocused
+                        && root.keyboardNavActive
+                        && !itemRow.isExpanded
+                        && !itemRow.isEditing
+                        && !root.activeFocusBlocked
+                        && !root.showTaskMenu
+                        && rowDeleteBtn.progress === 0
+                        && !(titleHover.hovered || titleClickArea.containsMouse)
+                      fadeColor: root.focusedRowColor
+                      suppressTransitions: root._suppressRowTransitions
 
                       Behavior on opacity {
                         enabled: !root._suppressRowTransitions
@@ -2957,7 +3000,16 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onPositionChanged: {
+                          if (!root.mouseMovementDetected) {
+                            root.mouseMovementDetected = true
+                          }
+                          if (root.keyboardNavActive) {
+                            root.keyboardNavActive = false
+                          }
+                        }
                         onDoubleClicked: {
+                          root.keyboardNavActive = false
                           root.cursorIndex = delegateRoot.index
                           root.focusSection = "tasks"
                           root.cursorActive = true

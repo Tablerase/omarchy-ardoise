@@ -17,6 +17,25 @@ Rectangle {
   property var barWidget: null
   property color barForeground: root.bar ? root.bar.foreground : Color.foreground
   readonly property color secondaryText: TodoStore.getReadableSecondary(root.color, Color.muted, root.barForeground)
+  readonly property color selectedRowColor: Qt.rgba(
+    root.color.r * 0.86 + Color.accent.r * 0.14,
+    root.color.g * 0.86 + Color.accent.g * 0.14,
+    root.color.b * 0.86 + Color.accent.b * 0.14,
+    1.0
+  )
+  readonly property color previewBaseColor: Qt.rgba(
+    root.color.r * (1 - Color.menu.background.a * 0.95) + Color.menu.background.r * (Color.menu.background.a * 0.95),
+    root.color.g * (1 - Color.menu.background.a * 0.95) + Color.menu.background.g * (Color.menu.background.a * 0.95),
+    root.color.b * (1 - Color.menu.background.a * 0.95) + Color.menu.background.b * (Color.menu.background.a * 0.95),
+    1.0
+  )
+  readonly property color previewSelectedRowColor: Qt.rgba(
+    previewBaseColor.r * 0.84 + Color.accent.r * 0.16,
+    previewBaseColor.g * 0.84 + Color.accent.g * 0.16,
+    previewBaseColor.b * 0.84 + Color.accent.b * 0.16,
+    1.0
+  )
+  property bool keyboardNavActive: false
 
   property string deviceName: root.barWidget ? String(root.barWidget.deviceName || "") : "omarchy"
   property var snapshots: (root.barWidget && root.barWidget.gitSnapshots) ? root.barWidget.gitSnapshots : []
@@ -222,6 +241,7 @@ Rectangle {
       root._initForOpen()
     } else {
       root._initializedForOpen = false
+      root.keyboardNavActive = false
       searchActive = false
       searchQuery = ""
       if (typeof searchField !== "undefined" && searchField) searchField.text = ""
@@ -276,6 +296,7 @@ Rectangle {
   }
 
   function handleKey(event) {
+    root.keyboardNavActive = true
     if (contextMenu && contextMenu.isOpen) {
       if (contextMenu.handleKey(event)) return true
     }
@@ -984,6 +1005,7 @@ Rectangle {
               if (root.filteredSnapshots.length > 0) {
                 root.snapshotSection = "snapshots"
                 root.selectedIndex = 0
+                root.keyboardNavActive = true
                 root.forceActiveFocus()
                 root.ensureSnapshotVisible()
               }
@@ -993,6 +1015,7 @@ Rectangle {
               if (root.filteredSnapshots.length > 0) {
                 root.snapshotSection = "snapshots"
                 root.selectedIndex = 0
+                root.keyboardNavActive = true
                 root.forceActiveFocus()
                 root.ensureSnapshotVisible()
               }
@@ -1003,6 +1026,7 @@ Rectangle {
               if (root.filteredSnapshots.length > 0) {
                 root.snapshotSection = "snapshots"
                 root.selectedIndex = 0
+                root.keyboardNavActive = true
                 root.forceActiveFocus()
                 root.ensureSnapshotVisible()
               }
@@ -1092,7 +1116,11 @@ Rectangle {
               anchors.fill: parent
               acceptedButtons: Qt.LeftButton | Qt.RightButton
               hoverEnabled: true
+              onPositionChanged: {
+                if (root.keyboardNavActive) root.keyboardNavActive = false
+              }
               onClicked: function(mouse) {
+                root.keyboardNavActive = false
                 root.selectedIndex = snapshotItem.index
                 root.snapshotSection = "snapshots"
                 root.forceActiveFocus()
@@ -1139,13 +1167,24 @@ Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: Style.space(2)
 
-                Text {
+                MarqueeText {
                   width: parent.width
                   text: (snapshotItem.modelData && (snapshotItem.modelData.cleanMessage || snapshotItem.modelData.message)) ? (snapshotItem.modelData.cleanMessage || snapshotItem.modelData.message) : ""
                   color: root.barForeground
                   font.family: root.bar ? root.bar.fontFamily : Style.font.family
                   font.pixelSize: Style.font.caption
                   elide: Text.ElideRight
+                  marqueeActive: snapshotItem.isSelected
+                    && root.snapshotSection === "snapshots"
+                    && root.activeTab === 0
+                    && root.isOpen
+                    && root.keyboardNavActive
+                    && !(contextMenu && contextMenu.isOpen)
+                    && !(typeof searchField !== "undefined" && searchField && searchField.activeFocus)
+                    && !itemHover.containsMouse
+                  fadeColor: root.selectedRowColor
+                  tooltipEnabled: true
+                  tooltipFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
                 }
 
                 Row {
@@ -1485,7 +1524,11 @@ Rectangle {
                   id: taskDelegateHover
                   anchors.fill: parent
                   hoverEnabled: true
+                  onPositionChanged: {
+                    if (root.keyboardNavActive) root.keyboardNavActive = false
+                  }
                   onClicked: {
+                    root.keyboardNavActive = false
                     root.snapshotSection = "preview"
                     root.previewIndex = taskItemDelegate.index
                     root.forceActiveFocus()
@@ -1581,7 +1624,7 @@ Rectangle {
                   }
 
                   // Task Title
-                  Text {
+                  MarqueeText {
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.max(Style.space(40), parent.width - (diffBadge.visible ? diffBadge.implicitWidth + Style.space(6) : 0) - (profBadge.visible ? profBadge.implicitWidth + Style.space(6) : 0) - (archivedBadge.visible ? archivedBadge.implicitWidth + Style.space(6) : 0) - (recoverBadge.visible ? recoverBadge.implicitWidth + Style.space(6) : 0) - Style.space(24))
                     text: taskItemDelegate.modelData.title || ""
@@ -1594,6 +1637,16 @@ Rectangle {
                     font.pixelSize: Style.font.caption * 0.85
                     font.strikeout: taskItemDelegate.status === "removed" && !taskItemDelegate.isArchivedInStore
                     elide: Text.ElideRight
+                    marqueeActive: taskItemDelegate.isCurrent
+                      && root.activeTab === 0
+                      && root.isOpen
+                      && root.keyboardNavActive
+                      && !(contextMenu && contextMenu.isOpen)
+                      && !(typeof searchField !== "undefined" && searchField && searchField.activeFocus)
+                      && !taskDelegateHover.containsMouse
+                    fadeColor: root.previewSelectedRowColor
+                    tooltipEnabled: true
+                    tooltipFontFamily: root.bar ? root.bar.fontFamily : Style.font.family
                   }
 
                   // Archived Indicator (prevents completed archived tasks from appearing as lost)
