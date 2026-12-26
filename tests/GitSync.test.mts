@@ -1,10 +1,10 @@
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
+import { spawnAsync } from "./helpers/qml-test-utils.mts";
 
 const require = createRequire(import.meta.url);
 const GitSync = require("../GitSync.js");
@@ -314,7 +314,11 @@ test("diagnoseGitSyncError: handles DESTINATION_NOT_PRIVATE error", () => {
 // Remote Sync Data Preservation & Non-Regression Tests
 // =============================================================================
 
-function runSyncShellProcess(dataDir: string): { stdout: string; status: number } {
+async function gitAsync(args: string[], cwd?: string) {
+  return spawnAsync("git", args, { cwd, timeout: 15000 });
+}
+
+async function runSyncShellProcess(dataDir: string): Promise<{ stdout: string; status: number }> {
   const syncScript = `
 cd "${dataDir}" && \\
 if git remote get-url origin >/dev/null 2>&1; then \\
@@ -354,11 +358,12 @@ else \\
   echo "NO_REMOTE"; \\
 fi
 `;
-  const res = spawnSync("bash", ["-c", syncScript], { encoding: "utf8" });
+  const res = await spawnAsync("bash", ["-c", syncScript], { timeout: 15000 });
   return { stdout: (res.stdout || "").trim(), status: res.status ?? -1 };
 }
 
-test("sync safety: connecting an empty remote pushes local tasks without losing any local data", () => {
+describe("GitSync git integration", { concurrency: 3 }, () => {
+test("sync safety: connecting an empty remote pushes local tasks without losing any local data", async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-sync-test-"));
   const localDir = path.join(tmpRoot, "local");
   const remoteDir = path.join(tmpRoot, "remote.git");
@@ -368,13 +373,13 @@ test("sync safety: connecting an empty remote pushes local tasks without losing 
     fs.mkdirSync(remoteDir, { recursive: true });
 
     // 1. Initialize bare remote repository (simulates empty GitHub repo)
-    spawnSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    await gitAsync(["init", "--bare", "-b", "main", remoteDir]);
 
     // 2. Initialize local repository with existing tasks
-    spawnSync("git", ["init", "-b", "main", localDir]);
-    spawnSync("git", ["-C", localDir, "config", "user.name", "TestUser"]);
-    spawnSync("git", ["-C", localDir, "config", "user.email", "test@example.com"]);
-    spawnSync("git", ["-C", localDir, "config", "commit.gpgsign", "false"]);
+    await gitAsync(["init", "-b", "main", localDir]);
+    await gitAsync(["-C", localDir, "config", "user.name", "TestUser"]);
+    await gitAsync(["-C", localDir, "config", "user.email", "test@example.com"]);
+    await gitAsync(["-C", localDir, "config", "commit.gpgsign", "false"]);
 
     const initialStore = {
       version: 1,
@@ -388,14 +393,14 @@ test("sync safety: connecting an empty remote pushes local tasks without losing 
     fs.writeFileSync(path.join(localDir, "todos.json"), JSON.stringify(initialStore, null, 2), "utf8");
     fs.writeFileSync(path.join(localDir, "todos-archive.json"), JSON.stringify({ version: 1, archived: [] }), "utf8");
 
-    spawnSync("git", ["-C", localDir, "add", "-A"]);
-    spawnSync("git", ["-C", localDir, "commit", "-m", "[omarchy] Initial local tasks"]);
+    await gitAsync(["-C", localDir, "add", "-A"]);
+    await gitAsync(["-C", localDir, "commit", "-m", "[omarchy] Initial local tasks"]);
 
     // 3. User configures remote origin to the new empty remote
-    spawnSync("git", ["-C", localDir, "remote", "add", "origin", remoteDir]);
+    await gitAsync(["-C", localDir, "remote", "add", "origin", remoteDir]);
 
     // 4. Run sync process
-    const syncRes = runSyncShellProcess(localDir);
+    const syncRes = await runSyncShellProcess(localDir);
     assert.equal(syncRes.status, 0, `Sync should succeed on empty remote: ${syncRes.stdout}`);
     assert.equal(syncRes.stdout, "INITIALIZED_AND_PUSHED");
 
@@ -406,7 +411,7 @@ test("sync safety: connecting an empty remote pushes local tasks without losing 
     assert.equal(localStoreAfter.todos[1].title, "Important Local Task 2");
 
     // 6. Verify remote repository received the exact same tasks on main
-    const remoteShow = spawnSync("git", ["--git-dir", remoteDir, "show", "main:todos.json"], { encoding: "utf8" });
+    const remoteShow = await gitAsync(["--git-dir", remoteDir, "show", "main:todos.json"]);
     assert.equal(remoteShow.status, 0, "Remote must have received main branch with todos.json");
     const remoteStore = JSON.parse(remoteShow.stdout);
     assert.equal(remoteStore.todos.length, 2, "Remote must contain both pushed tasks");
@@ -417,19 +422,19 @@ test("sync safety: connecting an empty remote pushes local tasks without losing 
   }
 });
 
-test("sync safety: newly added local tasks are preserved and pushed incrementally to remote", () => {
+test("sync safety: newly added local tasks are preserved and pushed incrementally to remote", async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-sync-inc-"));
   const localDir = path.join(tmpRoot, "local");
   const remoteDir = path.join(tmpRoot, "remote.git");
 
   try {
     fs.mkdirSync(localDir, { recursive: true });
-    spawnSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    await gitAsync(["init", "--bare", "-b", "main", remoteDir]);
 
-    spawnSync("git", ["init", "-b", "main", localDir]);
-    spawnSync("git", ["-C", localDir, "config", "user.name", "TestUser"]);
-    spawnSync("git", ["-C", localDir, "config", "user.email", "test@example.com"]);
-    spawnSync("git", ["-C", localDir, "config", "commit.gpgsign", "false"]);
+    await gitAsync(["init", "-b", "main", localDir]);
+    await gitAsync(["-C", localDir, "config", "user.name", "TestUser"]);
+    await gitAsync(["-C", localDir, "config", "user.email", "test@example.com"]);
+    await gitAsync(["-C", localDir, "config", "commit.gpgsign", "false"]);
 
     let store = {
       version: 1,
@@ -441,31 +446,31 @@ test("sync safety: newly added local tasks are preserved and pushed incrementall
     };
     fs.writeFileSync(path.join(localDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
     fs.writeFileSync(path.join(localDir, "todos-archive.json"), JSON.stringify({ version: 1, archived: [] }), "utf8");
-    spawnSync("git", ["-C", localDir, "add", "-A"]);
-    spawnSync("git", ["-C", localDir, "commit", "-m", "[omarchy] Base task"]);
-    spawnSync("git", ["-C", localDir, "remote", "add", "origin", remoteDir]);
+    await gitAsync(["-C", localDir, "add", "-A"]);
+    await gitAsync(["-C", localDir, "commit", "-m", "[omarchy] Base task"]);
+    await gitAsync(["-C", localDir, "remote", "add", "origin", remoteDir]);
 
     // Initial sync initializes remote
-    assert.equal(runSyncShellProcess(localDir).stdout, "INITIALIZED_AND_PUSHED");
+    assert.equal((await runSyncShellProcess(localDir)).stdout, "INITIALIZED_AND_PUSHED");
 
     // 1. User adds a second task locally
     store = TodoStore.addTodo(store, "Second Task Added Later #work");
     fs.writeFileSync(path.join(localDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
-    spawnSync("git", ["-C", localDir, "add", "todos.json"]);
-    spawnSync("git", ["-C", localDir, "commit", "-m", "[omarchy] Add second task"]);
+    await gitAsync(["-C", localDir, "add", "todos.json"]);
+    await gitAsync(["-C", localDir, "commit", "-m", "[omarchy] Add second task"]);
 
     // 2. Incremental sync
-    const incSync = runSyncShellProcess(localDir);
+    const incSync = await runSyncShellProcess(localDir);
     assert.equal(incSync.status, 0, `Incremental sync must succeed: ${incSync.stdout}`);
     assert.equal(incSync.stdout, "UP_TO_DATE");
 
     // 3. User adds a third task locally
     store = TodoStore.addTodo(store, "Third Task Added");
     fs.writeFileSync(path.join(localDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
-    spawnSync("git", ["-C", localDir, "add", "todos.json"]);
-    spawnSync("git", ["-C", localDir, "commit", "-m", "[omarchy] Add third task"]);
+    await gitAsync(["-C", localDir, "add", "todos.json"]);
+    await gitAsync(["-C", localDir, "commit", "-m", "[omarchy] Add third task"]);
 
-    const thirdSync = runSyncShellProcess(localDir);
+    const thirdSync = await runSyncShellProcess(localDir);
     assert.equal(thirdSync.status, 0);
     assert.equal(thirdSync.stdout, "UP_TO_DATE");
 
@@ -477,7 +482,7 @@ test("sync safety: newly added local tasks are preserved and pushed incrementall
     assert.ok(finalLocal.todos.some((t: any) => t.title === "Third Task Added"));
 
     // 5. Assert all 3 tasks were pushed to remote
-    const remoteShow = spawnSync("git", ["--git-dir", remoteDir, "show", "main:todos.json"], { encoding: "utf8" });
+    const remoteShow = await gitAsync(["--git-dir", remoteDir, "show", "main:todos.json"]);
     const finalRemote = JSON.parse(remoteShow.stdout);
     assert.equal(finalRemote.todos.length, 3, "All 3 tasks must be present in remote store");
     assert.ok(finalRemote.todos.some((t: any) => t.title === "Base Task 1"));
@@ -488,7 +493,7 @@ test("sync safety: newly added local tasks are preserved and pushed incrementall
   }
 });
 
-test("sync safety: multi-device divergence merges remote changes without dropping local tasks", () => {
+test("sync safety: multi-device divergence merges remote changes without dropping local tasks", async () => {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-sync-div-"));
   const devADir = path.join(tmpRoot, "devA");
   const devBDir = path.join(tmpRoot, "devB");
@@ -496,13 +501,13 @@ test("sync safety: multi-device divergence merges remote changes without droppin
 
   try {
     fs.mkdirSync(devADir, { recursive: true });
-    spawnSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    await gitAsync(["init", "--bare", "-b", "main", remoteDir]);
 
     // Device A starts with shared Task 1 and unique Task 2
-    spawnSync("git", ["init", "-b", "main", devADir]);
-    spawnSync("git", ["-C", devADir, "config", "user.name", "DeviceA"]);
-    spawnSync("git", ["-C", devADir, "config", "user.email", "a@example.com"]);
-    spawnSync("git", ["-C", devADir, "config", "commit.gpgsign", "false"]);
+    await gitAsync(["init", "-b", "main", devADir]);
+    await gitAsync(["-C", devADir, "config", "user.name", "DeviceA"]);
+    await gitAsync(["-C", devADir, "config", "user.email", "a@example.com"]);
+    await gitAsync(["-C", devADir, "config", "commit.gpgsign", "false"]);
 
     const devAStore = {
       version: 1,
@@ -515,58 +520,58 @@ test("sync safety: multi-device divergence merges remote changes without droppin
     };
     fs.writeFileSync(path.join(devADir, "todos.json"), JSON.stringify(devAStore, null, 2), "utf8");
     fs.writeFileSync(path.join(devADir, "todos-archive.json"), JSON.stringify({ version: 1, archived: [] }), "utf8");
-    spawnSync("git", ["-C", devADir, "add", "-A"]);
-    spawnSync("git", ["-C", devADir, "commit", "-m", "[deviceA] Initial tasks"]);
-    spawnSync("git", ["-C", devADir, "remote", "add", "origin", remoteDir]);
+    await gitAsync(["-C", devADir, "add", "-A"]);
+    await gitAsync(["-C", devADir, "commit", "-m", "[deviceA] Initial tasks"]);
+    await gitAsync(["-C", devADir, "remote", "add", "origin", remoteDir]);
 
     // Push base commit to remote
-    assert.equal(runSyncShellProcess(devADir).stdout, "INITIALIZED_AND_PUSHED");
+    assert.equal((await runSyncShellProcess(devADir)).stdout, "INITIALIZED_AND_PUSHED");
 
     // Device B clones the repo and makes independent edits
-    spawnSync("git", ["clone", "-b", "main", remoteDir, devBDir]);
-    spawnSync("git", ["-C", devBDir, "config", "user.name", "DeviceB"]);
-    spawnSync("git", ["-C", devBDir, "config", "user.email", "b@example.com"]);
-    spawnSync("git", ["-C", devBDir, "config", "commit.gpgsign", "false"]);
+    await gitAsync(["clone", "-b", "main", remoteDir, devBDir]);
+    await gitAsync(["-C", devBDir, "config", "user.name", "DeviceB"]);
+    await gitAsync(["-C", devBDir, "config", "user.email", "b@example.com"]);
+    await gitAsync(["-C", devBDir, "config", "commit.gpgsign", "false"]);
 
     let devBStore = JSON.parse(fs.readFileSync(path.join(devBDir, "todos.json"), "utf8"));
     // Device B updates Shared Task (newer timestamp) and adds Task 303
     devBStore = TodoStore.updateTodo(devBStore, 301, { description: "Updated description on Device B", updatedAt: 2000 });
     devBStore = TodoStore.addTodo(devBStore, "Task Created on Device B");
     fs.writeFileSync(path.join(devBDir, "todos.json"), JSON.stringify(devBStore, null, 2), "utf8");
-    spawnSync("git", ["-C", devBDir, "add", "todos.json"]);
-    spawnSync("git", ["-C", devBDir, "commit", "-m", "[deviceB] Update and add task"]);
-    spawnSync("git", ["-C", devBDir, "push", "origin", "main"]);
+    await gitAsync(["-C", devBDir, "add", "todos.json"]);
+    await gitAsync(["-C", devBDir, "commit", "-m", "[deviceB] Update and add task"]);
+    await gitAsync(["-C", devBDir, "push", "origin", "main"]);
 
     // Meanwhile Device A adds another local task without fetching first (divergence!)
     let devACurrent = JSON.parse(fs.readFileSync(path.join(devADir, "todos.json"), "utf8"));
     devACurrent = TodoStore.addTodo(devACurrent, "Another Local Task on Device A");
     fs.writeFileSync(path.join(devADir, "todos.json"), JSON.stringify(devACurrent, null, 2), "utf8");
-    spawnSync("git", ["-C", devADir, "add", "todos.json"]);
-    spawnSync("git", ["-C", devADir, "commit", "-m", "[deviceA] Another local task"]);
+    await gitAsync(["-C", devADir, "add", "todos.json"]);
+    await gitAsync(["-C", devADir, "commit", "-m", "[deviceA] Another local task"]);
 
     // Device A runs sync: must detect divergence (NEEDS_MERGE)
-    const divSync = runSyncShellProcess(devADir);
+    const divSync = await runSyncShellProcess(devADir);
     assert.equal(divSync.stdout, "NEEDS_MERGE", "Divergent branches must trigger NEEDS_MERGE");
 
     // Device A runs 3-way store merge (simulating mergeRemoteChangesProc in BarWidget.qml)
-    const remoteShow = spawnSync("git", ["-C", devADir, "show", "origin/main:todos.json"], { encoding: "utf8" });
-    const remoteArchShow = spawnSync("git", ["-C", devADir, "show", "origin/main:todos-archive.json"], { encoding: "utf8" });
+    const remoteShow = await gitAsync(["-C", devADir, "show", "origin/main:todos.json"]);
+    const remoteArchShow = await gitAsync(["-C", devADir, "show", "origin/main:todos-archive.json"]);
     const mergedStore = TodoStore.mergeStores(devACurrent, remoteShow.stdout);
     const mergedArch = TodoStore.mergeArchives(
       fs.readFileSync(path.join(devADir, "todos-archive.json"), "utf8"),
       remoteArchShow.stdout
     );
 
-    spawnSync("git", ["-C", devADir, "merge", "--no-commit", "-s", "ours", "origin/main"]);
+    await gitAsync(["-C", devADir, "merge", "--no-commit", "-s", "ours", "origin/main"]);
     fs.writeFileSync(path.join(devADir, "todos.json"), JSON.stringify(mergedStore, null, 2), "utf8");
     fs.writeFileSync(path.join(devADir, "todos-archive.json"), JSON.stringify(mergedArch, null, 2), "utf8");
-    spawnSync("git", ["-C", devADir, "add", "todos.json", "todos-archive.json"]);
-    spawnSync("git", ["-C", devADir, "commit", "-m", "[deviceA] Auto-merge remote changes"]);
-    const pushRes = spawnSync("git", ["-C", devADir, "push", "origin", "main"], { encoding: "utf8" });
+    await gitAsync(["-C", devADir, "add", "todos.json", "todos-archive.json"]);
+    await gitAsync(["-C", devADir, "commit", "-m", "[deviceA] Auto-merge remote changes"]);
+    const pushRes = await gitAsync(["-C", devADir, "push", "origin", "main"]);
     assert.equal(pushRes.status, 0, `Push after auto-merge must succeed: ${pushRes.stderr || pushRes.stdout}`);
 
     // Run sync again: should now be clean and up-to-date
-    const postMergeSync = runSyncShellProcess(devADir);
+    const postMergeSync = await runSyncShellProcess(devADir);
     assert.equal(postMergeSync.stdout, "UP_TO_DATE");
 
     // CRITICAL ASSERTION: Assert ALL tasks from both sides are preserved!
@@ -586,12 +591,191 @@ test("sync safety: multi-device divergence merges remote changes without droppin
     assert.ok(finalDevA.todos.some((t: any) => t.title === "Task Created on Device B"), "Task from Device B must be merged in");
 
     // Verify remote also has all 4 tasks
-    const finalRemoteShow = spawnSync("git", ["--git-dir", remoteDir, "show", "main:todos.json"], { encoding: "utf8" });
+    const finalRemoteShow = await gitAsync(["--git-dir", remoteDir, "show", "main:todos.json"]);
     const finalRemote = JSON.parse(finalRemoteShow.stdout);
     assert.equal(finalRemote.todos.length, 4, "Remote repository must also contain all 4 tasks");
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
+});
+
+test("snapshot rollback & task recovery: restores past state or recovers deleted tasks without corruption", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-gitmodal-test-"));
+  try {
+    await gitAsync(["init", "-b", "main", tmpRoot]);
+    await gitAsync(["-C", tmpRoot, "config", "user.name", "TestUser"]);
+    await gitAsync(["-C", tmpRoot, "config", "user.email", "test@example.com"]);
+    await gitAsync(["-C", tmpRoot, "config", "commit.gpgsign", "false"]);
+
+    // Commit A: Task 1 and Task 2
+    const storeA = {
+      version: 1,
+      activeProfile: "default",
+      profiles: ["default"],
+      todos: [
+        { id: 101, title: "Keep me", done: false, profile: "default", createdAt: 1000 },
+        { id: 102, title: "Delete me later", done: false, profile: "default", createdAt: 1001 }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(storeA, null, 2), "utf8");
+    fs.writeFileSync(path.join(tmpRoot, "todos-archive.json"), JSON.stringify({ version: 1, archived: [] }), "utf8");
+    await gitAsync(["-C", tmpRoot, "add", "-A"]);
+    await gitAsync(["-C", tmpRoot, "commit", "-m", "[omarchy] Commit A: initial tasks"]);
+
+    const hashA = (await gitAsync(["-C", tmpRoot, "rev-parse", "HEAD"])).stdout.trim();
+
+    // Commit B: Task 2 deleted, Task 3 added
+    const storeB = {
+      version: 1,
+      activeProfile: "default",
+      profiles: ["default"],
+      todos: [
+        { id: 101, title: "Keep me", done: false, profile: "default", createdAt: 1000 },
+        { id: 103, title: "Newly added", done: false, profile: "default", createdAt: 1002 }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(storeB, null, 2), "utf8");
+    await gitAsync(["-C", tmpRoot, "add", "-A"]);
+    await gitAsync(["-C", tmpRoot, "commit", "-m", "[omarchy] Commit B: deleted task 102, added 103"]);
+
+    const hashB = (await gitAsync(["-C", tmpRoot, "rev-parse", "HEAD"])).stdout.trim();
+
+    // 1. Recovery inspection logic: inspect commit B and parent commit A
+    const showB = await gitAsync(["-C", tmpRoot, "show", `${hashB}:todos.json`]);
+    const showParent = await gitAsync(["-C", tmpRoot, "show", `${hashB}^:todos.json`]);
+    assert.equal(showB.status, 0);
+    assert.equal(showParent.status, 0);
+
+    const bTasks = JSON.parse(showB.stdout).todos;
+    const parentTasks = JSON.parse(showParent.stdout).todos;
+
+    // Diff against current active store (storeB)
+    const currentTasks = storeB.todos;
+    const diff = computeSnapshotDiff(bTasks, parentTasks, currentTasks);
+
+    // Task 102 was deleted in Commit B -> diff identifies it as removed & recoverable
+    const removedTask = diff.tasks.find((t: any) => t.id === 102);
+    assert.ok(removedTask, "Task deleted in snapshot must be identified from parent commit");
+    assert.equal(removedTask.diffStatus, "removed");
+    assert.equal(removedTask.isMissing, true);
+
+    // 2. Recovery execution: cloneTask strips diff metadata and safely re-inserts into current store
+    const cloned = TodoStore.cloneTask(removedTask);
+    assert.equal(cloned.id, 102);
+    assert.equal(cloned.title, "Delete me later");
+    assert.equal(cloned.diffStatus, undefined);
+    assert.equal(cloned.isMissing, undefined);
+
+    const recoveredStore = TodoStore.cloneStore(storeB);
+    cloned.done = false;
+    recoveredStore.todos.push(cloned);
+    recoveredStore.todos.sort(TodoStore.compareTasks);
+
+    assert.equal(recoveredStore.todos.length, 3, "Store must now contain 3 tasks");
+    assert.ok(recoveredStore.todos.some((t: any) => t.id === 101));
+    assert.ok(recoveredStore.todos.some((t: any) => t.id === 102));
+    assert.ok(recoveredStore.todos.some((t: any) => t.id === 103));
+
+    // 3. Rollback execution: rollback to Commit A
+    const rollbackCmd = `git checkout "${hashA}" -- todos.json todos-archive.json && printf '[omarchy] Restored snapshot %s\\n' "${hashA.substring(0, 7)}" | git commit -F -`;
+    const rollbackRes = await spawnAsync("bash", ["-c", rollbackCmd], { cwd: tmpRoot, timeout: 15000 });
+    assert.equal(rollbackRes.status, 0, `Rollback command must succeed: ${rollbackRes.stderr}`);
+
+    const storeAfterRollback = JSON.parse(fs.readFileSync(path.join(tmpRoot, "todos.json"), "utf8"));
+    assert.equal(storeAfterRollback.todos.length, 2);
+    assert.equal(storeAfterRollback.todos[0].id, 101);
+    assert.equal(storeAfterRollback.todos[1].id, 102);
+
+    const logRes = await gitAsync(["-C", tmpRoot, "log", "-n", "1", "--pretty=%s"]);
+    assert.equal(logRes.stdout.trim(), `[omarchy] Restored snapshot ${hashA.substring(0, 7)}`);
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("extractDeletedTasksFromBatch: end-to-end git cat-file --batch handles Nerd Font UTF-8, debounce-masked deletes, and excludes live/archived/trash", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-git-deleted-scan-"));
+  try {
+    await gitAsync(["init", "-b", "main", tmpRoot]);
+    await gitAsync(["-C", tmpRoot, "config", "user.name", "TestUser"]);
+    await gitAsync(["-C", tmpRoot, "config", "user.email", "test@example.com"]);
+    await gitAsync(["-C", tmpRoot, "config", "commit.gpgsign", "false"]);
+
+    // Commit 1: 4 tasks, including 4-byte UTF-8 Nerd Font icon, accents, emoji, and literal marker string in notes!
+    const store1 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "ardoise"],
+      todos: [
+        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 },
+        { id: 20, title: "󰅙 Deleted Unicode task é 🚀", description: "Contains literal ===ARDOISE_BLOBS=== marker", profile: "ardoise", tags: ["backup"], done: false, createdAt: 1001 },
+        { id: 30, title: "Completed & archived task", description: "", profile: "work", done: true, createdAt: 1002 },
+        { id: 40, title: "Already in local trash", description: "", profile: "personal", done: false, createdAt: 1003 }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store1, null, 2), "utf8");
+    await gitAsync(["-C", tmpRoot, "add", "todos.json"]);
+    await gitAsync(["-C", tmpRoot, "commit", "-m", "[omarchy] Initial tasks"]);
+
+    // Commit 2: Delete 20, archive 30, trash 40 — with generic debounced commit message ("Update tasks")!
+    const store2 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "ardoise"],
+      todos: [
+        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 },
+        { id: 50, title: "Second deleted later", description: "notes for 50", profile: "ardoise", done: false, createdAt: 1004 }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store2, null, 2), "utf8");
+    await gitAsync(["-C", tmpRoot, "add", "todos.json"]);
+    await gitAsync(["-C", tmpRoot, "commit", "-m", "[omarchy] Update tasks"]);
+    const hash2 = (await gitAsync(["-C", tmpRoot, "rev-parse", "HEAD"])).stdout.trim();
+
+    // Commit 3: Delete 50
+    const store3 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "ardoise"],
+      todos: [
+        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store3, null, 2), "utf8");
+    await gitAsync(["-C", tmpRoot, "add", "todos.json"]);
+    await gitAsync(["-C", tmpRoot, "commit", "-m", "[omarchy] Delete #ardoise task"]);
+    const hash3 = (await gitAsync(["-C", tmpRoot, "rev-parse", "HEAD"])).stdout.trim();
+
+    // Execute the exact batch scan pipeline used by BarWidget.gitDeletedScanProc
+    const scanCmd =
+      'cd "$1" && ' +
+      'git rev-list -n 120 --format="%H|%at|%s" HEAD -- todos.json | grep -v "^commit "; ' +
+      'printf "===ARDOISE_BLOBS===\\n"; ' +
+      'git rev-list -n 120 HEAD -- todos.json | while IFS= read -r h; do [ -n "$h" ] && printf "%s:todos.json\\n" "$h"; done | git cat-file --batch';
+    const scanRes = await spawnAsync("bash", ["-c", scanCmd, "_", tmpRoot], { timeout: 15000 });
+    assert.equal(scanRes.status, 0);
+
+    const archived = [{ id: 30, title: "Completed & archived task", completedAt: 5000 }];
+    const trashed = [{ id: 40, title: "Already in local trash", deletedAt: 6000 }];
+
+    const extracted = extractDeletedTasksFromBatch(scanRes.stdout, store3.todos, archived, trashed);
+    // Only id 50 and id 20 should appear (10 is active, 30 is archived, 40 is already in trash)
+    assert.deepEqual(extracted.map((t: any) => t.id).sort((a: number, b: number) => a - b), [20, 50]);
+
+    const t20 = extracted.find((t: any) => t.id === 20);
+    assert.equal(t20.title, "󰅙 Deleted Unicode task é 🚀");
+    assert.equal(t20.description, "Contains literal ===ARDOISE_BLOBS=== marker");
+    assert.equal(t20.deletedSource, "git");
+    assert.equal(t20.deletedInHash, hash2);
+    assert.equal(t20.deletedInShortHash, hash2.slice(0, 7));
+
+    const t50 = extracted.find((t: any) => t.id === 50);
+    assert.equal(t50.deletedInHash, hash3);
+    assert.equal(t50.deletedSource, "git");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
 });
 
 test("computeSnapshotDiff: computes added, removed, completed, reopened, modified, and unchanged diffs", () => {
@@ -699,99 +883,7 @@ test("diagnoseSnapshotError: identifies signing and key lock failures without fa
   assert.equal(diagnoseSnapshotError("", 1), "Automatic snapshot failed (exit code 1)");
 });
 
-test("snapshot rollback & task recovery: restores past state or recovers deleted tasks without corruption", () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-gitmodal-test-"));
-  try {
-    spawnSync("git", ["init", "-b", "main", tmpRoot]);
-    spawnSync("git", ["-C", tmpRoot, "config", "user.name", "TestUser"]);
-    spawnSync("git", ["-C", tmpRoot, "config", "user.email", "test@example.com"]);
-    spawnSync("git", ["-C", tmpRoot, "config", "commit.gpgsign", "false"]);
-
-    // Commit A: Task 1 and Task 2
-    const storeA = {
-      version: 1,
-      activeProfile: "default",
-      profiles: ["default"],
-      todos: [
-        { id: 101, title: "Keep me", done: false, profile: "default", createdAt: 1000 },
-        { id: 102, title: "Delete me later", done: false, profile: "default", createdAt: 1001 }
-      ]
-    };
-    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(storeA, null, 2), "utf8");
-    fs.writeFileSync(path.join(tmpRoot, "todos-archive.json"), JSON.stringify({ version: 1, archived: [] }), "utf8");
-    spawnSync("git", ["-C", tmpRoot, "add", "-A"]);
-    spawnSync("git", ["-C", tmpRoot, "commit", "-m", "[omarchy] Commit A: initial tasks"]);
-
-    const hashA = spawnSync("git", ["-C", tmpRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-
-    // Commit B: Task 2 deleted, Task 3 added
-    const storeB = {
-      version: 1,
-      activeProfile: "default",
-      profiles: ["default"],
-      todos: [
-        { id: 101, title: "Keep me", done: false, profile: "default", createdAt: 1000 },
-        { id: 103, title: "Newly added", done: false, profile: "default", createdAt: 1002 }
-      ]
-    };
-    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(storeB, null, 2), "utf8");
-    spawnSync("git", ["-C", tmpRoot, "add", "-A"]);
-    spawnSync("git", ["-C", tmpRoot, "commit", "-m", "[omarchy] Commit B: deleted task 102, added 103"]);
-
-    const hashB = spawnSync("git", ["-C", tmpRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-
-    // 1. Recovery inspection logic: inspect commit B and parent commit A
-    const showB = spawnSync("git", ["-C", tmpRoot, "show", `${hashB}:todos.json`], { encoding: "utf8" });
-    const showParent = spawnSync("git", ["-C", tmpRoot, "show", `${hashB}^:todos.json`], { encoding: "utf8" });
-    assert.equal(showB.status, 0);
-    assert.equal(showParent.status, 0);
-
-    const bTasks = JSON.parse(showB.stdout).todos;
-    const parentTasks = JSON.parse(showParent.stdout).todos;
-
-    // Diff against current active store (storeB)
-    const currentTasks = storeB.todos;
-    const diff = computeSnapshotDiff(bTasks, parentTasks, currentTasks);
-
-    // Task 102 was deleted in Commit B -> diff identifies it as removed & recoverable
-    const removedTask = diff.tasks.find((t: any) => t.id === 102);
-    assert.ok(removedTask, "Task deleted in snapshot must be identified from parent commit");
-    assert.equal(removedTask.diffStatus, "removed");
-    assert.equal(removedTask.isMissing, true);
-
-    // 2. Recovery execution: cloneTask strips diff metadata and safely re-inserts into current store
-    const cloned = TodoStore.cloneTask(removedTask);
-    assert.equal(cloned.id, 102);
-    assert.equal(cloned.title, "Delete me later");
-    assert.equal(cloned.diffStatus, undefined);
-    assert.equal(cloned.isMissing, undefined);
-
-    const recoveredStore = TodoStore.cloneStore(storeB);
-    cloned.done = false;
-    recoveredStore.todos.push(cloned);
-    recoveredStore.todos.sort(TodoStore.compareTasks);
-
-    assert.equal(recoveredStore.todos.length, 3, "Store must now contain 3 tasks");
-    assert.ok(recoveredStore.todos.some((t: any) => t.id === 101));
-    assert.ok(recoveredStore.todos.some((t: any) => t.id === 102));
-    assert.ok(recoveredStore.todos.some((t: any) => t.id === 103));
-
-    // 3. Rollback execution: rollback to Commit A
-    const rollbackCmd = `git checkout "${hashA}" -- todos.json todos-archive.json && printf '[omarchy] Restored snapshot %s\\n' "${hashA.substring(0, 7)}" | git commit -F -`;
-    const rollbackRes = spawnSync("bash", ["-c", rollbackCmd], { cwd: tmpRoot, encoding: "utf8" });
-    assert.equal(rollbackRes.status, 0, `Rollback command must succeed: ${rollbackRes.stderr}`);
-
-    const storeAfterRollback = JSON.parse(fs.readFileSync(path.join(tmpRoot, "todos.json"), "utf8"));
-    assert.equal(storeAfterRollback.todos.length, 2);
-    assert.equal(storeAfterRollback.todos[0].id, 101);
-    assert.equal(storeAfterRollback.todos[1].id, 102);
-
-    const logRes = spawnSync("git", ["-C", tmpRoot, "log", "-n", "1", "--pretty=%s"], { encoding: "utf8" });
-    assert.equal(logRes.stdout.trim(), `[omarchy] Restored snapshot ${hashA.substring(0, 7)}`);
-  } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-});
+// (snapshot rollback & extractDeletedTasksFromBatch moved into GitSync git integration suite above)
 
 test("computeSnapshotDiff: marks archived completed tasks as isArchived (not isMissing) while keeping deleted tasks recoverable", () => {
   const parentTasks = [
@@ -846,89 +938,7 @@ test("filterSnapshots: matches snapshots by historically deleted task content wh
   assert.equal(filterSnapshots(FIXTURE_SNAPSHOTS, "herdr nonexistent", deletedTasks).length, 0);
 });
 
-test("extractDeletedTasksFromBatch: end-to-end git cat-file --batch handles Nerd Font UTF-8, debounce-masked deletes, and excludes live/archived/trash", () => {
-  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-git-deleted-scan-"));
-  try {
-    spawnSync("git", ["init", "-b", "main", tmpRoot]);
-    spawnSync("git", ["-C", tmpRoot, "config", "user.name", "TestUser"]);
-    spawnSync("git", ["-C", tmpRoot, "config", "user.email", "test@example.com"]);
-    spawnSync("git", ["-C", tmpRoot, "config", "commit.gpgsign", "false"]);
 
-    // Commit 1: 4 tasks, including 4-byte UTF-8 Nerd Font icon, accents, emoji, and literal marker string in notes!
-    const store1 = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal", "ardoise"],
-      todos: [
-        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 },
-        { id: 20, title: "󰅙 Deleted Unicode task é 🚀", description: "Contains literal ===ARDOISE_BLOBS=== marker", profile: "ardoise", tags: ["backup"], done: false, createdAt: 1001 },
-        { id: 30, title: "Completed & archived task", description: "", profile: "work", done: true, createdAt: 1002 },
-        { id: 40, title: "Already in local trash", description: "", profile: "personal", done: false, createdAt: 1003 }
-      ]
-    };
-    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store1, null, 2), "utf8");
-    spawnSync("git", ["-C", tmpRoot, "add", "todos.json"]);
-    spawnSync("git", ["-C", tmpRoot, "commit", "-m", "[omarchy] Initial tasks"]);
-
-    // Commit 2: Delete 20, archive 30, trash 40 — with generic debounced commit message ("Update tasks")!
-    const store2 = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal", "ardoise"],
-      todos: [
-        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 },
-        { id: 50, title: "Second deleted later", description: "notes for 50", profile: "ardoise", done: false, createdAt: 1004 }
-      ]
-    };
-    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store2, null, 2), "utf8");
-    spawnSync("git", ["-C", tmpRoot, "add", "todos.json"]);
-    spawnSync("git", ["-C", tmpRoot, "commit", "-m", "[omarchy] Update tasks"]);
-    const hash2 = spawnSync("git", ["-C", tmpRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-
-    // Commit 3: Delete 50
-    const store3 = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal", "ardoise"],
-      todos: [
-        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 }
-      ]
-    };
-    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store3, null, 2), "utf8");
-    spawnSync("git", ["-C", tmpRoot, "add", "todos.json"]);
-    spawnSync("git", ["-C", tmpRoot, "commit", "-m", "[omarchy] Delete #ardoise task"]);
-    const hash3 = spawnSync("git", ["-C", tmpRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-
-    // Execute the exact batch scan pipeline used by BarWidget.gitDeletedScanProc
-    const scanCmd =
-      'cd "$1" && ' +
-      'git rev-list -n 120 --format="%H|%at|%s" HEAD -- todos.json | grep -v "^commit "; ' +
-      'printf "===ARDOISE_BLOBS===\\n"; ' +
-      'git rev-list -n 120 HEAD -- todos.json | while IFS= read -r h; do [ -n "$h" ] && printf "%s:todos.json\\n" "$h"; done | git cat-file --batch';
-    const scanRes = spawnSync("bash", ["-c", scanCmd, "_", tmpRoot], { encoding: "utf8" });
-    assert.equal(scanRes.status, 0);
-
-    const archived = [{ id: 30, title: "Completed & archived task", completedAt: 5000 }];
-    const trashed = [{ id: 40, title: "Already in local trash", deletedAt: 6000 }];
-
-    const extracted = extractDeletedTasksFromBatch(scanRes.stdout, store3.todos, archived, trashed);
-    // Only id 50 and id 20 should appear (10 is active, 30 is archived, 40 is already in trash)
-    assert.deepEqual(extracted.map((t: any) => t.id).sort((a: number, b: number) => a - b), [20, 50]);
-
-    const t20 = extracted.find((t: any) => t.id === 20);
-    assert.equal(t20.title, "󰅙 Deleted Unicode task é 🚀");
-    assert.equal(t20.description, "Contains literal ===ARDOISE_BLOBS=== marker");
-    assert.equal(t20.deletedSource, "git");
-    assert.equal(t20.deletedInHash, hash2);
-    assert.equal(t20.deletedInShortHash, hash2.slice(0, 7));
-
-    const t50 = extracted.find((t: any) => t.id === 50);
-    assert.equal(t50.deletedInHash, hash3);
-    assert.equal(t50.deletedSource, "git");
-  } finally {
-    fs.rmSync(tmpRoot, { recursive: true, force: true });
-  }
-});
 
 test("sliceUtf8Bytes & parseGitCatFileBatch: handles missing entries and multi-byte characters accurately", () => {
   const sample = "é🚀󰅙abc";

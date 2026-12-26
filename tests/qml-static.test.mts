@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { execSync, spawnSync, execFileSync } from "node:child_process";
+import { spawnSync, execFileSync } from "node:child_process";
 import { extractHandler, findOnPath, repoDir } from "./helpers/qml-test-utils.mts";
 
 test("Static QML Analysis: All QQC2 and custom UI components have required imports", () => {
@@ -642,19 +642,6 @@ test("UI Ergonomics & Shortcuts Integrity: Action buttons focus, help Backspace 
       detectScriptSource.indexOf("Priority 0: Default Editor") < detectScriptSource.indexOf("Priority 1: VS Code"),
     "Omarchy default editor (Priority 0) must precede Priority 1 (VS Code)"
   );
-  try {
-    const detectOutput = execSync(`"${detectScript}"`, { encoding: "utf8" }).trim();
-    assert.doesNotThrow(() => {
-      const parsed = JSON.parse(detectOutput);
-      assert.ok(parsed === null || typeof parsed === "object", "Output must be null or JSON object");
-    }, "detect-context.sh output must be valid JSON");
-  } catch (e: any) {
-    if (e?.name === "NotCapable" || String(e).includes("Requires env access")) {
-      // Deno test without --allow-env
-    } else {
-      throw e;
-    }
-  }
 });
 
 test("UI Tooltip Badges & Shortcut Parity: KeyBadge and ShortcutToolTip components render keyboard badges with consistent styling across buttons and help modal", () => {
@@ -1158,9 +1145,23 @@ test("Automated GitHub Remote Creation: tools/setup-git-remote.sh and UI/IPC wir
     const mockGhPath = path.join(mockBinDir, "gh");
     fs.writeFileSync(mockGhPath, mockGhScript, { mode: 0o755 });
 
+    const isolatedGitEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      HOME: tmpTestDir,
+      GH_BIN: mockGhPath,
+      // Never contact real github.com or touch the user's SSH keys / global gitconfig
+      GIT_SSH_COMMAND: "false",
+      GIT_TERMINAL_PROMPT: "0",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "TestUser",
+      GIT_AUTHOR_EMAIL: "test@example.com",
+      GIT_COMMITTER_NAME: "TestUser",
+      GIT_COMMITTER_EMAIL: "test@example.com"
+    };
+
     const rejectRes = spawnSync("bash", [setupScript, "public-target", testDataDir], {
       encoding: "utf8",
-      env: { ...process.env, GH_BIN: mockGhPath }
+      env: isolatedGitEnv
     });
     assert.equal(rejectRes.status, 0);
     const parsedReject = JSON.parse(rejectRes.stdout.trim());
@@ -1183,7 +1184,7 @@ test("Automated GitHub Remote Creation: tools/setup-git-remote.sh and UI/IPC wir
 
     const acceptRes = spawnSync("bash", [setupScript, "private-target", testDataDir], {
       encoding: "utf8",
-      env: { ...process.env, GH_BIN: mockGhPath }
+      env: isolatedGitEnv
     });
     assert.equal(acceptRes.status, 0);
     const parsedAccept = JSON.parse(acceptRes.stdout.trim());

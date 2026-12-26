@@ -89,9 +89,19 @@ export async function acquireWaylandSession(): Promise<AcquireWaylandResult> {
 
     let child: ChildProcess | null = null;
     let exited = false;
+    let cleaningUp = false;
     let stderrLog = "";
 
+    const removeRuntimeDir = () => {
+      try {
+        fs.rmSync(runtimeDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    };
+
     const cleanup = () => {
+      cleaningUp = true;
       if (child && !exited) {
         try {
           child.kill("SIGTERM");
@@ -99,11 +109,7 @@ export async function acquireWaylandSession(): Promise<AcquireWaylandResult> {
           // ignore
         }
       }
-      try {
-        fs.rmSync(runtimeDir, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
+      removeRuntimeDir();
     };
 
     try {
@@ -124,6 +130,7 @@ export async function acquireWaylandSession(): Promise<AcquireWaylandResult> {
       });
       child.on("exit", () => {
         exited = true;
+        if (cleaningUp) removeRuntimeDir();
       });
 
       const onProcessExit = () => cleanup();
