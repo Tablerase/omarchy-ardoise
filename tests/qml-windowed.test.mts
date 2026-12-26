@@ -809,6 +809,49 @@ ShellRoot {
                 Qt.exit(133);
                 return;
             }
+
+            // Regression: when title has a validation error, moving to another section and returning
+            // to title must visually change taskInput's border (muted urgent idle -> accent nav highlight)
+            quickAdd.showTitleError = true;
+            quickAdd.advanceSection(1); // move away to "options" (blurred + idle error)
+            var titleBg = quickAdd.titleInput ? quickAdd.titleInput.background : null;
+            if (!titleBg || !titleBg.hasError) {
+                console.error("[TEST FAIL] quickAdd.titleInput.background missing or hasError=false");
+                Qt.exit(144);
+                return;
+            }
+            if (titleBg.isNavFocused) {
+                console.error("[TEST FAIL] titleBg.isNavFocused should be false while focusSection is options");
+                Qt.exit(145);
+                return;
+            }
+            var idleErrorBorderColor = String(titleBg.borderSpec.color);
+            var idleErrorFillColor = String(titleBg.color);
+            quickAdd.advanceSection(-1); // return to "title" in normal/nav mode
+            if (!titleBg.isNavFocused) {
+                console.error("[TEST FAIL] titleBg.isNavFocused should be true after returning to title via advanceSection(-1)");
+                Qt.exit(146);
+                return;
+            }
+            var navErrorBorderColor = String(titleBg.borderSpec.color);
+            var navErrorFillColor = String(titleBg.color);
+            if (navErrorBorderColor === idleErrorBorderColor) {
+                console.error("[TEST FAIL] titleBg border did not highlight when returning to errored title: both=" + idleErrorBorderColor);
+                Qt.exit(147);
+                return;
+            }
+            if (navErrorFillColor === idleErrorFillColor) {
+                console.error("[TEST FAIL] titleBg fill did not step up when returning to errored title: both=" + idleErrorFillColor);
+                Qt.exit(148);
+                return;
+            }
+            quickAdd.clearDraft();
+            if (quickAdd.showTitleError) {
+                console.error("[TEST FAIL] quickAdd.clearDraft() did not reset showTitleError");
+                Qt.exit(149);
+                return;
+            }
+
             quickAdd.dismiss();
 
             console.log("[TEST] All components loaded, opened, and toggled successfully!");
