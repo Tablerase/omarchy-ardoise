@@ -11,6 +11,8 @@ Rectangle {
   id: root
 
   property bool isOpen: false
+  property real contentMargin: Style.space(12)
+  property bool _initializedForOpen: false
   property var bar: null
   property var barWidget: null
   property color barForeground: root.bar ? root.bar.foreground : Color.foreground
@@ -79,22 +81,33 @@ Rectangle {
     (root.barWidget && Array.isArray(root.barWidget.gitDeletedTasks)) ? root.barWidget.gitDeletedTasks : []
   )
 
-  readonly property var selectedSnapshot: (root.filteredSnapshots && root.filteredSnapshots.length > root.selectedIndex)
+  readonly property var selectedSnapshot: (root.filteredSnapshots && root.selectedIndex >= 0 && root.filteredSnapshots.length > root.selectedIndex)
     ? root.filteredSnapshots[root.selectedIndex]
     : null
 
+  readonly property bool isInspecting: Boolean(root.barWidget && root.barWidget.isInspectingSnapshot)
   readonly property var previewDiff: (root.barWidget && root.barWidget.inspectedSnapshotDiff) ? root.barWidget.inspectedSnapshotDiff : null
   readonly property var inspectedTasks: (root.previewDiff && Array.isArray(root.previewDiff.tasks))
     ? root.previewDiff.tasks
     : ((root.barWidget && root.barWidget.inspectedSnapshotTasks) ? root.barWidget.inspectedSnapshotTasks : [])
   readonly property var previewTasks: root.inspectedTasks
-  readonly property var selectedPreviewTask: (root.inspectedTasks && root.inspectedTasks.length > root.previewIndex)
+  readonly property var selectedPreviewTask: (root.inspectedTasks && root.previewIndex >= 0 && root.inspectedTasks.length > root.previewIndex)
     ? root.inspectedTasks[root.previewIndex]
     : null
 
+  onFilteredSnapshotsChanged: {
+    if (!root.filteredSnapshots || root.filteredSnapshots.length === 0) {
+      root.selectedIndex = 0
+    } else if (root.selectedIndex >= root.filteredSnapshots.length) {
+      root.selectedIndex = root.filteredSnapshots.length - 1
+    } else if (root.selectedIndex < 0) {
+      root.selectedIndex = 0
+    }
+  }
+
   onSelectedSnapshotChanged: {
     root.previewIndex = 0
-    if (root.barWidget && typeof root.barWidget.inspectSnapshot === "function") {
+    if (root.isOpen && root.barWidget && typeof root.barWidget.inspectSnapshot === "function") {
       root.barWidget.inspectSnapshot(root.selectedSnapshot ? root.selectedSnapshot.hash : "")
     }
   }
@@ -117,8 +130,9 @@ Rectangle {
     root.forceActiveFocus()
   }
 
-  function open() {
-    isOpen = true
+  function _initForOpen() {
+    if (root._initializedForOpen) return
+    root._initializedForOpen = true
     activeTab = 0
     snapshotSection = "snapshots"
     previewIndex = 0
@@ -135,6 +149,14 @@ Rectangle {
       root.barWidget.inspectSnapshot(root.selectedSnapshot.hash)
     }
     Qt.callLater(function() { root.forceActiveFocus() })
+  }
+
+  function open() {
+    if (!isOpen) {
+      isOpen = true
+    } else {
+      root._initForOpen()
+    }
   }
 
   function activateSearch() {
@@ -165,12 +187,15 @@ Rectangle {
   }
 
   function close() {
+    if (!isOpen) return
     if (contextMenu && contextMenu.isOpen) {
       contextMenu.close()
       return
     }
-    isOpen = false
     root.closeRequested()
+    if (isOpen) {
+      isOpen = false
+    }
   }
 
   function openContextMenuForSelected() {
@@ -194,11 +219,13 @@ Rectangle {
 
   onIsOpenChanged: {
     if (isOpen) {
-      if (root.barWidget && typeof root.barWidget.refreshGitHistory === "function") {
-        root.barWidget.refreshGitHistory(true)
-      }
-      Qt.callLater(function() { root.forceActiveFocus() })
+      root._initForOpen()
     } else {
+      root._initializedForOpen = false
+      searchActive = false
+      searchQuery = ""
+      if (typeof searchField !== "undefined" && searchField) searchField.text = ""
+      if (contextMenu && contextMenu.isOpen) contextMenu.close()
       if (root.barWidget && typeof root.barWidget.inspectSnapshot === "function") {
         root.barWidget.inspectSnapshot("")
       }
@@ -374,7 +401,7 @@ Rectangle {
           return
         }
         // Suppress tab-switch via l when search is active (/ and Ctrl+F handles that UX)
-        if ((event.key === Qt.Key_L || event.text === "l") && !root.searchActive) {
+        if ((event.key === Qt.Key_L || event.key === Qt.Key_Right || event.text === "l") && !root.searchActive) {
           event.accepted = true
           root.activeTab = 1
           return
@@ -464,7 +491,7 @@ Rectangle {
           }
           return
         }
-        if ((event.key === Qt.Key_L || event.text === "l") && !root.searchActive) {
+        if ((event.key === Qt.Key_L || event.key === Qt.Key_Right || event.text === "l") && !root.searchActive) {
           event.accepted = true
           root.activeTab = 1
           return
@@ -646,180 +673,194 @@ Rectangle {
     handleKey(event)
   }
 
-  Column {
+  Item {
     anchors.fill: parent
-    anchors.margins: Style.space(12)
-    spacing: Style.space(8)
+    anchors.margins: root.contentMargin
 
-    // Modal Header
-    Item {
-      width: parent.width
-      implicitHeight: Math.max(headerLeft.implicitHeight, closeBtn.implicitHeight)
+    Column {
+      id: modalTopSection
+      anchors.top: parent.top
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
-      Row {
-        id: headerLeft
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(8)
+      // Modal Header
+      Item {
+        width: parent.width
+        implicitHeight: Math.max(headerLeft.implicitHeight, closeBtn.implicitHeight)
 
-        Text {
+        Row {
+          id: headerLeft
+          anchors.left: parent.left
           anchors.verticalCenter: parent.verticalCenter
-          text: "󰊢"
-          color: Color.accent
-          font.family: root.bar ? root.bar.fontFamily : Style.font.family
-          font.pixelSize: Style.font.subtitle
-        }
-
-        Column {
-          anchors.verticalCenter: parent.verticalCenter
-          spacing: Style.space(1)
+          spacing: Style.space(8)
 
           Text {
-            text: "Git Snapshots \u0026 Undo"
-            color: root.barForeground
+            anchors.verticalCenter: parent.verticalCenter
+            text: "󰊢"
+            color: Color.accent
             font.family: root.bar ? root.bar.fontFamily : Style.font.family
             font.pixelSize: Style.font.subtitle
-            font.bold: true
           }
 
-          Text {
-            text: root.searchActive && root.searchQuery.trim().length > 0
-              ? ("Device: [" + root.deviceName + "] • " + root.filteredSnapshots.length + " / " + root.snapshots.length + " snapshots")
-              : ("Device: [" + root.deviceName + "] • " + root.snapshots.length + " snapshots")
-            color: Util.alpha(root.barForeground, 0.7)
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: Style.font.caption
-          }
-        }
-      }
-
-      // Header right-action buttons
-      Row {
-        anchors.right: parent.right
-        anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(4)
-
-        // Search Button (Tab 0 only)
-        PanelActionButton {
-          id: searchBtn
-          visible: root.activeTab === 0
-          size: Style.space(24)
-          iconText: "󰍉"
-          fontSize: Style.font.caption
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          foreground: root.searchActive ? Color.accent : Color.muted
-          hoverColor: Color.accent
-          tooltipText: ""
-          onClicked: {
-            if (root.searchActive) {
-              root.closeSearch()
-            } else {
-              root.activateSearch()
-            }
-          }
-
-          HoverHandler { id: searchBtnHover }
-          ShortcutToolTip {
-            visible: searchBtnHover.hovered
-            description: "Search snapshots"
-            shortcut: "/ or Ctrl+F"
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          }
-        }
-
-        // Close Button
-        PanelActionButton {
-          id: closeBtn
-          size: Style.space(24)
-          iconText: "󰅖"
-          fontSize: Style.font.caption
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          foreground: root.secondaryText
-          hoverColor: root.bar ? root.bar.urgent : Color.urgent
-          tooltipText: ""
-          onClicked: root.close()
-
-          HoverHandler { id: closeBtnHover }
-          ShortcutToolTip {
-            visible: closeBtnHover.hovered
-            description: "Close"
-            shortcut: "Esc"
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          }
-        }
-      }
-    }
-
-    // Tabs Header matching HelpModal separator style
-    Row {
-      width: parent.width
-      spacing: Style.space(6)
-
-      Repeater {
-        model: [
-          { label: "Snapshots", shortcut: "1" },
-          { label: "Sync & Remote", shortcut: "2" }
-        ]
-
-        Item {
-          required property var modelData
-          required property int index
-
-          readonly property bool isActive: root.activeTab === index
-          implicitWidth: tabRow.implicitWidth + Style.space(16)
-          implicitHeight: tabRow.implicitHeight + Style.space(10)
-
-          Row {
-            id: tabRow
-            anchors.centerIn: parent
-            spacing: Style.space(6)
+          Column {
+            anchors.verticalCenter: parent.verticalCenter
+            spacing: Style.space(1)
 
             Text {
-              anchors.verticalCenter: parent.verticalCenter
-              text: modelData.label
-              color: isActive ? root.barForeground : root.secondaryText
+              text: "Git Snapshots \u0026 Undo"
+              color: root.barForeground
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.subtitle
+              font.bold: true
+            }
+
+            Text {
+              text: root.searchActive && root.searchQuery.trim().length > 0
+                ? ("Device: [" + root.deviceName + "] • " + root.filteredSnapshots.length + " / " + root.snapshots.length + " snapshots")
+                : ("Device: [" + root.deviceName + "] • " + root.snapshots.length + " snapshots")
+              color: root.secondaryText
               font.family: root.bar ? root.bar.fontFamily : Style.font.family
               font.pixelSize: Style.font.caption
-              font.bold: isActive
-            }
-
-            KeyBadge {
-              anchors.verticalCenter: parent.verticalCenter
-              keyText: modelData.shortcut
             }
           }
+        }
 
-          // Active underline accent
-          Rectangle {
-            anchors.bottom: parent.bottom
-            anchors.left: parent.left
-            anchors.right: parent.right
-            height: 1.5
-            color: isActive ? Color.accent : Util.alpha(Color.muted, 0.2)
-          }
+        // Header right-action buttons
+        Row {
+          anchors.right: parent.right
+          anchors.verticalCenter: parent.verticalCenter
+          spacing: Style.space(4)
 
-          MouseArea {
-            anchors.fill: parent
-            cursorShape: Qt.PointingHandCursor
+          // Search Button (Tab 0 only)
+          PanelActionButton {
+            id: searchBtn
+            visible: root.activeTab === 0
+            size: Style.space(26)
+            iconText: "󰍉"
+            fontSize: Style.font.subtitle
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+            foreground: root.searchActive ? Color.accent : root.secondaryText
+            hoverColor: Color.accent
+            tooltipText: ""
             onClicked: {
-              root.activeTab = index
-              root.forceActiveFocus()
+              if (root.searchActive) {
+                root.closeSearch()
+              } else {
+                root.activateSearch()
+              }
+            }
+
+            HoverHandler { id: searchBtnHover }
+            ShortcutToolTip {
+              visible: searchBtnHover.hovered
+              description: "Search snapshots"
+              shortcut: "/ or Ctrl+F"
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+            }
+          }
+
+          // Close Button
+          PanelActionButton {
+            id: closeBtn
+            size: Style.space(26)
+            iconText: "󰅖"
+            fontSize: Style.font.subtitle
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+            foreground: root.secondaryText
+            hoverColor: root.bar ? root.bar.urgent : Color.urgent
+            tooltipText: ""
+            onClicked: root.close()
+
+            HoverHandler { id: closeBtnHover }
+            ShortcutToolTip {
+              visible: closeBtnHover.hovered
+              description: "Close"
+              shortcut: "Esc"
+              fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
             }
           }
         }
       }
-    }
 
-    PanelSeparator { width: parent.width }
+      // Tabs Header matching HelpModal separator style
+      Row {
+        width: parent.width
+        spacing: Style.space(6)
+
+        Repeater {
+          model: [
+            { label: "Snapshots", shortcut: "1" },
+            { label: "Sync & Remote", shortcut: "2" }
+          ]
+
+          Item {
+            required property var modelData
+            required property int index
+
+            readonly property bool isActive: root.activeTab === index
+            implicitWidth: tabRow.implicitWidth + Style.space(16)
+            implicitHeight: tabRow.implicitHeight + Style.space(10)
+
+            Row {
+              id: tabRow
+              anchors.centerIn: parent
+              spacing: Style.space(6)
+
+              Text {
+                anchors.verticalCenter: parent.verticalCenter
+                text: modelData.label
+                color: isActive ? root.barForeground : root.secondaryText
+                font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                font.pixelSize: Style.font.caption
+                font.bold: isActive
+              }
+
+              KeyBadge {
+                anchors.verticalCenter: parent.verticalCenter
+                keyText: modelData.shortcut
+              }
+            }
+
+            // Active underline accent
+            Rectangle {
+              anchors.bottom: parent.bottom
+              anchors.left: parent.left
+              anchors.right: parent.right
+              height: 1.5
+              color: isActive ? Color.accent : Util.alpha(Color.muted, 0.2)
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              cursorShape: Qt.PointingHandCursor
+              onClicked: {
+                root.activeTab = index
+                root.forceActiveFocus()
+              }
+            }
+          }
+        }
+      }
+
+      PanelSeparator { width: parent.width }
+    }
 
     // Tab 0: Snapshots List & Rollback
     Item {
+      id: tab0Container
       visible: root.activeTab === 0
-      width: parent.width
-      height: parent.height - y - Style.space(8)
+      anchors.top: modalTopSection.bottom
+      anchors.topMargin: Style.space(8)
+      anchors.bottom: parent.bottom
+      anchors.left: parent.left
+      anchors.right: parent.right
 
       Column {
-        anchors.fill: parent
+        id: tab0TopControls
+        anchors.top: parent.top
+        anchors.left: parent.left
+        anchors.right: parent.right
         spacing: Style.space(6)
 
         // Snapshot Failure Warning Banner (conditional: only visible when background snapshot fails)
@@ -966,11 +1007,21 @@ Rectangle {
                 root.ensureSnapshotVisible()
               }
             }
+
+            Keys.onTabPressed: function(event) {
+              event.accepted = true
+              if (root.filteredSnapshots.length > 0) {
+                root.snapshotSection = "snapshots"
+                root.selectedIndex = 0
+                root.forceActiveFocus()
+                root.ensureSnapshotVisible()
+              }
+            }
           }
 
           PanelActionButton {
             id: closeSnapshotSearchBtn
-            size: Style.space(24)
+            size: Style.space(26)
             iconText: "󰅖"
             fontSize: Style.font.caption
             fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
@@ -988,121 +1039,138 @@ Rectangle {
             }
           }
         }
+      }
 
-        // Snapshot Virtualized List
-        Item {
-          id: listContainer
-          width: parent.width
-          height: Math.max(Style.space(80), parent.height - tab0FooterSep.implicitHeight - actionFooter.implicitHeight - (snapshotSearchRow.visible ? snapshotSearchRow.implicitHeight + Style.space(6) : 0) - (previewBox.visible ? previewBox.height + Style.space(6) : 0) - (snapshotWarningBanner.visible ? snapshotWarningBanner.implicitHeight + Style.space(6) : 0) - Style.space(18))
+      // Snapshot Virtualized List (anchors between top controls and bottom preview/footer so footer can never clip)
+      Item {
+        id: listContainer
+        anchors.top: tab0TopControls.bottom
+        anchors.topMargin: (snapshotWarningBanner.visible || snapshotSearchRow.visible) ? Style.space(6) : 0
+        anchors.bottom: tab0BottomSection.top
+        anchors.bottomMargin: Style.space(6)
+        anchors.left: parent.left
+        anchors.right: parent.right
 
-          ListView {
-            id: snapshotList
-            anchors.fill: parent
-            clip: true
-            boundsBehavior: Flickable.StopAtBounds
-            spacing: Style.space(4)
-            model: root.filteredSnapshots
-            currentIndex: root.selectedIndex
+        ListView {
+          id: snapshotList
+          anchors.fill: parent
+          clip: true
+          boundsBehavior: Flickable.StopAtBounds
+          spacing: Style.space(4)
+          model: root.filteredSnapshots
+          currentIndex: root.selectedIndex
 
-            ScrollBar.vertical: ScrollBar {
-              policy: snapshotList.contentHeight > snapshotList.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+          ScrollBar.vertical: ScrollBar {
+            policy: snapshotList.contentHeight > snapshotList.height ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+          }
+
+          onAtYEndChanged: {
+            if (atYEnd && !root.searchActive && count > 0 && root.barWidget && typeof root.barWidget.loadMoreGitHistory === "function") {
+              root.barWidget.loadMoreGitHistory()
             }
+          }
 
-            onAtYEndChanged: {
-              if (atYEnd && root.barWidget && typeof root.barWidget.loadMoreGitHistory === "function") {
-                root.barWidget.loadMoreGitHistory()
+          delegate: Rectangle {
+            id: snapshotItem
+            required property var modelData
+            required property int index
+
+            readonly property bool isSelected: root.selectedIndex === index
+            readonly property bool isLocalDevice: String(modelData.deviceName || "").toLowerCase() === String(root.deviceName).toLowerCase()
+
+            width: snapshotList.width - (snapshotList.contentHeight > snapshotList.height ? Style.space(10) : 0)
+            implicitHeight: Math.max(devBadge.implicitHeight, msgCol.implicitHeight, rightMetaRow.implicitHeight) + Style.space(12)
+            radius: Style.cornerRadius
+            color: isSelected
+              ? Util.alpha(Color.accent, 0.14)
+              : (itemHover.containsMouse ? Color.menu.selectedBackground : "transparent")
+            border.color: isSelected ? Color.accent : (itemHover.containsMouse ? Color.menu.border : "transparent")
+            border.width: isSelected ? 1.5 : 1
+
+            MouseArea {
+              id: itemHover
+              anchors.fill: parent
+              acceptedButtons: Qt.LeftButton | Qt.RightButton
+              hoverEnabled: true
+              onClicked: function(mouse) {
+                root.selectedIndex = snapshotItem.index
+                root.snapshotSection = "snapshots"
+                root.forceActiveFocus()
+                if (mouse.button === Qt.RightButton) {
+                  var pos = itemHover.mapToItem(root, mouse.x, mouse.y)
+                  contextMenu.open(snapshotItem.modelData, pos.x, pos.y)
+                }
               }
             }
 
-            delegate: Rectangle {
-              id: snapshotItem
-              required property var modelData
-              required property int index
+            Item {
+              id: itemLayout
+              anchors.fill: parent
+              anchors.margins: Style.space(6)
 
-              readonly property bool isSelected: root.selectedIndex === index
-              readonly property bool isLocalDevice: String(modelData.deviceName || "").toLowerCase() === String(root.deviceName).toLowerCase()
+              // Device Tag Badge
+              Rectangle {
+                id: devBadge
+                anchors.left: parent.left
+                anchors.verticalCenter: parent.verticalCenter
+                implicitWidth: devLabel.implicitWidth + Style.space(8)
+                implicitHeight: devLabel.implicitHeight + Style.space(4)
+                radius: Style.cornerRadius * 0.5
+                color: snapshotItem.isLocalDevice ? Util.alpha(Color.accent, 0.25) : Util.alpha(root.secondaryText, 0.2)
 
-              width: snapshotList.width
-              implicitHeight: itemLayout.implicitHeight + Style.space(8)
-              radius: Style.cornerRadius
-              color: isSelected
-                ? Util.alpha(Color.accent, 0.14)
-                : (itemHover.containsMouse ? Color.menu.selectedBackground : "transparent")
-              border.color: isSelected ? Color.accent : (itemHover.containsMouse ? Color.menu.border : "transparent")
-              border.width: isSelected ? 1.5 : 1
+                Text {
+                  id: devLabel
+                  anchors.centerIn: parent
+                  text: (snapshotItem.modelData && snapshotItem.modelData.deviceName) ? snapshotItem.modelData.deviceName : "unknown"
+                  color: snapshotItem.isLocalDevice ? Color.accent : root.secondaryText
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption * 0.85
+                  font.bold: true
+                }
+              }
 
-              MouseArea {
-                id: itemHover
-                anchors.fill: parent
-                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                hoverEnabled: true
-                onClicked: function(mouse) {
-                  root.selectedIndex = snapshotItem.index
-                  root.snapshotSection = "snapshots"
-                  root.forceActiveFocus()
-                  if (mouse.button === Qt.RightButton) {
-                    var pos = itemHover.mapToItem(root, mouse.x, mouse.y)
-                    contextMenu.open(snapshotItem.modelData, pos.x, pos.y)
+              // Message and relative date (stable width, never jitters on hover)
+              Column {
+                id: msgCol
+                anchors.left: devBadge.right
+                anchors.leftMargin: Style.space(8)
+                anchors.right: rightMetaRow.left
+                anchors.rightMargin: Style.space(8)
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(2)
+
+                Text {
+                  width: parent.width
+                  text: (snapshotItem.modelData && (snapshotItem.modelData.cleanMessage || snapshotItem.modelData.message)) ? (snapshotItem.modelData.cleanMessage || snapshotItem.modelData.message) : ""
+                  color: root.barForeground
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption
+                  elide: Text.ElideRight
+                }
+
+                Row {
+                  spacing: Style.space(6)
+                  Text {
+                    text: (snapshotItem.modelData && snapshotItem.modelData.shortHash) ? snapshotItem.modelData.shortHash : ""
+                    color: root.secondaryText
+                    font.family: "monospace"
+                    font.pixelSize: Style.font.caption * 0.8
+                  }
+                  Text {
+                    text: "• " + ((snapshotItem.modelData && snapshotItem.modelData.timestamp) ? GitSync.formatRelativeTime(snapshotItem.modelData.timestamp) : "")
+                    color: root.secondaryText
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.caption * 0.8
                   }
                 }
               }
 
+              // Right-pinned count badge + fixed-slot options button (prevents hover jitter)
               Row {
-                id: itemLayout
-                anchors.fill: parent
-                anchors.margins: Style.space(6)
-                spacing: Style.space(8)
-
-                // Device Tag Badge
-                Rectangle {
-                  anchors.verticalCenter: parent.verticalCenter
-                  implicitWidth: devLabel.implicitWidth + Style.space(8)
-                  implicitHeight: devLabel.implicitHeight + Style.space(4)
-                  radius: Style.cornerRadius * 0.5
-                  color: snapshotItem.isLocalDevice ? Util.alpha(Color.accent, 0.25) : Util.alpha(root.secondaryText, 0.2)
-
-                  Text {
-                    id: devLabel
-                    anchors.centerIn: parent
-                    text: (snapshotItem.modelData && snapshotItem.modelData.deviceName) ? snapshotItem.modelData.deviceName : "unknown"
-                    color: snapshotItem.isLocalDevice ? Color.accent : root.secondaryText
-                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                    font.pixelSize: Style.font.caption * 0.85
-                    font.bold: true
-                  }
-                }
-
-                // Message and relative date
-                Column {
-                  anchors.verticalCenter: parent.verticalCenter
-                  width: parent.width - devLabel.parent.width - (countBadge.visible ? countBadge.width : 0) - (moreBtn.visible ? moreBtn.width : 0) - Style.space(28)
-                  spacing: Style.space(2)
-
-                  Text {
-                    width: parent.width
-                    text: (snapshotItem.modelData && (snapshotItem.modelData.cleanMessage || snapshotItem.modelData.message)) ? (snapshotItem.modelData.cleanMessage || snapshotItem.modelData.message) : ""
-                    color: root.barForeground
-                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                    font.pixelSize: Style.font.caption
-                    elide: Text.ElideRight
-                  }
-
-                  Row {
-                    spacing: Style.space(6)
-                    Text {
-                      text: (snapshotItem.modelData && snapshotItem.modelData.shortHash) ? snapshotItem.modelData.shortHash : ""
-                      color: root.secondaryText
-                      font.family: "monospace"
-                      font.pixelSize: Style.font.caption * 0.8
-                    }
-                    Text {
-                      text: "• " + ((snapshotItem.modelData && snapshotItem.modelData.timestamp) ? GitSync.formatRelativeTime(snapshotItem.modelData.timestamp) : "")
-                      color: root.secondaryText
-                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                      font.pixelSize: Style.font.caption * 0.8
-                    }
-                  }
-                }
+                id: rightMetaRow
+                anchors.right: parent.right
+                anchors.verticalCenter: parent.verticalCenter
+                spacing: Style.space(4)
 
                 // Task Count Badge
                 Rectangle {
@@ -1124,11 +1192,12 @@ Rectangle {
                   }
                 }
 
-                // More options button (contextual menu trigger)
+                // More options button (contextual menu trigger; fixed width slot prevents jitter)
                 PanelActionButton {
                   id: moreBtn
                   anchors.verticalCenter: parent.verticalCenter
-                  visible: itemHover.containsMouse || snapshotItem.isSelected
+                  opacity: (itemHover.containsMouse || snapshotItem.isSelected) ? 1.0 : 0.0
+                  enabled: itemHover.containsMouse || snapshotItem.isSelected
                   size: Style.space(22)
                   iconText: "󰇙"
                   fontSize: Style.font.caption
@@ -1150,89 +1219,142 @@ Rectangle {
               }
             }
           }
+        }
 
-          // Empty state: no snapshots at all
+        // Empty state: no snapshots at all
+        Text {
+          anchors.centerIn: parent
+          width: parent.width - Style.space(16)
+          horizontalAlignment: Text.AlignHCenter
+          wrapMode: Text.WordWrap
+          visible: !root.snapshots || root.snapshots.length === 0
+          text: "No git snapshots found. Add or edit tasks to create snapshots."
+          color: root.secondaryText
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.caption
+        }
+
+        // Empty search results state
+        Column {
+          anchors.centerIn: parent
+          visible: root.snapshots && root.snapshots.length > 0 && root.searchActive && root.filteredSnapshots.length === 0
+          spacing: Style.space(4)
+
           Text {
-            anchors.centerIn: parent
-            visible: !root.snapshots || root.snapshots.length === 0
-            text: "No git snapshots found. Add or edit tasks to create snapshots."
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "󰍉 No snapshots matching \"" + root.searchQuery + "\""
             color: root.secondaryText
             font.family: root.bar ? root.bar.fontFamily : Style.font.family
             font.pixelSize: Style.font.caption
           }
-
-          // Empty search results state
-          Column {
-            anchors.centerIn: parent
-            visible: root.snapshots && root.snapshots.length > 0 && root.searchActive && root.filteredSnapshots.length === 0
-            spacing: Style.space(4)
-
-            Text {
-              anchors.horizontalCenter: parent.horizontalCenter
-              text: "󰍉 No snapshots matching \"" + root.searchQuery + "\""
-              color: root.secondaryText
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
-              font.pixelSize: Style.font.caption
-            }
-            Text {
-              anchors.horizontalCenter: parent.horizontalCenter
-              text: "Press Esc to clear or adjust search"
-              color: Util.alpha(root.secondaryText, 0.75)
-              font.family: root.bar ? root.bar.fontFamily : Style.font.family
-              font.pixelSize: Style.font.caption * 0.85
-            }
+          Text {
+            anchors.horizontalCenter: parent.horizontalCenter
+            text: "Press Esc to clear or adjust search"
+            color: Util.alpha(root.secondaryText, 0.75)
+            font.family: root.bar ? root.bar.fontFamily : Style.font.family
+            font.pixelSize: Style.font.caption * 0.85
           }
         }
+      }
+
+      // Bottom-anchored preview drawer + footer (guaranteed never clipped off-screen)
+      Column {
+        id: tab0BottomSection
+        anchors.bottom: parent.bottom
+        anchors.left: parent.left
+        anchors.right: parent.right
+        spacing: Style.space(6)
 
         // Local Snapshot Task Preview Box & Diff Visualisation
         Rectangle {
           id: previewBox
           visible: root.isOpen && Boolean(root.selectedSnapshot)
           width: parent.width
-          height: visible ? Style.space(120) : 0
+          height: visible ? Math.min(Style.space(220), Math.max(Style.space(130), Math.round(tab0Container.height * 0.36))) : 0
           radius: Style.cornerRadius
           color: Util.alpha(Color.menu.background, 0.95)
           border.color: (root.snapshotSection === "preview") ? Color.accent : Util.alpha(root.secondaryText, 0.4)
           border.width: (root.snapshotSection === "preview") ? 1.5 : 1
           clip: true
 
-          Column {
+          Item {
             anchors.fill: parent
             anchors.margins: Style.space(6)
-            spacing: Style.space(4)
 
-            // Header
-            Row {
-              id: previewHeader
-              width: parent.width
-              spacing: Style.space(6)
+            // Non-overflowing 2-row Header: title + hash + hint on row 1, wrapping diff pills on row 2
+            Column {
+              id: previewHeaderCol
+              anchors.top: parent.top
+              anchors.left: parent.left
+              anchors.right: parent.right
+              spacing: Style.space(4)
 
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: "󰈙"
-                color: Color.accent
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: Style.font.caption
+              Item {
+                id: previewHeader
+                width: parent.width
+                implicitHeight: Math.max(previewTitleRow.implicitHeight, previewNavHint.implicitHeight)
+
+                Row {
+                  id: previewTitleRow
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  spacing: Style.space(6)
+
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: "󰈙"
+                    color: Color.accent
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.caption
+                  }
+
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    text: (root.isInspecting && root.previewTasks.length === 0)
+                      ? "Snapshot Tasks (…)"
+                      : ("Snapshot Tasks (" + (root.previewTasks ? root.previewTasks.length : 0) + ")")
+                    color: root.barForeground
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.caption * 0.95
+                    font.bold: true
+                  }
+
+                  Text {
+                    anchors.verticalCenter: parent.verticalCenter
+                    visible: Boolean(root.selectedSnapshot && root.selectedSnapshot.shortHash)
+                    text: "• " + (root.selectedSnapshot ? root.selectedSnapshot.shortHash : "")
+                    color: root.secondaryText
+                    font.family: "monospace"
+                    font.pixelSize: Style.font.caption * 0.8
+                  }
+                }
+
+                // Contextual navigation hint when preview section is focused
+                Text {
+                  id: previewNavHint
+                  anchors.right: parent.right
+                  anchors.left: previewTitleRow.right
+                  anchors.leftMargin: Style.space(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  horizontalAlignment: Text.AlignRight
+                  visible: (root.snapshotSection === "preview")
+                  text: "j/k nav · c recover · y copy"
+                  color: Color.accent
+                  font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                  font.pixelSize: Style.font.caption * 0.78
+                  elide: Text.ElideRight
+                }
               }
 
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                text: "Snapshot Tasks (" + (root.previewTasks ? root.previewTasks.length : 0) + ")"
-                color: root.barForeground
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: Style.font.caption * 0.95
-                font.bold: true
-              }
-
-              // Diff Summary Pills
-              Row {
-                anchors.verticalCenter: parent.verticalCenter
+              // Diff Summary Pills (wrapping Flow prevents horizontal clipping)
+              Flow {
+                id: diffPillsFlow
+                width: parent.width
                 visible: Boolean(root.previewDiff && root.previewDiff.hasChanges)
                 spacing: Style.space(4)
 
                 Rectangle {
                   visible: Boolean(root.previewDiff && root.previewDiff.summary && root.previewDiff.summary.added > 0)
-                  anchors.verticalCenter: parent.verticalCenter
                   implicitWidth: addDiffText.implicitWidth + Style.space(6)
                   implicitHeight: addDiffText.implicitHeight + Style.space(2)
                   radius: Style.cornerRadius * 0.3
@@ -1251,7 +1373,6 @@ Rectangle {
 
                 Rectangle {
                   visible: Boolean(root.previewDiff && root.previewDiff.summary && root.previewDiff.summary.removed > 0)
-                  anchors.verticalCenter: parent.verticalCenter
                   implicitWidth: remDiffText.implicitWidth + Style.space(6)
                   implicitHeight: remDiffText.implicitHeight + Style.space(2)
                   radius: Style.cornerRadius * 0.3
@@ -1270,7 +1391,6 @@ Rectangle {
 
                 Rectangle {
                   visible: Boolean(root.previewDiff && root.previewDiff.summary && root.previewDiff.summary.completed > 0)
-                  anchors.verticalCenter: parent.verticalCenter
                   implicitWidth: compDiffText.implicitWidth + Style.space(6)
                   implicitHeight: compDiffText.implicitHeight + Style.space(2)
                   radius: Style.cornerRadius * 0.3
@@ -1287,8 +1407,24 @@ Rectangle {
                 }
 
                 Rectangle {
+                  visible: Boolean(root.previewDiff && root.previewDiff.summary && root.previewDiff.summary.reopened > 0)
+                  implicitWidth: reopenDiffText.implicitWidth + Style.space(6)
+                  implicitHeight: reopenDiffText.implicitHeight + Style.space(2)
+                  radius: Style.cornerRadius * 0.3
+                  color: Util.alpha(Color.accent, 0.16)
+
+                  Text {
+                    id: reopenDiffText
+                    anchors.centerIn: parent
+                    text: (root.previewDiff && root.previewDiff.summary ? root.previewDiff.summary.reopened : 0) + " reopened"
+                    color: Color.accent
+                    font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                    font.pixelSize: Style.font.caption * 0.75
+                  }
+                }
+
+                Rectangle {
                   visible: Boolean(root.previewDiff && root.previewDiff.summary && root.previewDiff.summary.modified > 0)
-                  anchors.verticalCenter: parent.verticalCenter
                   implicitWidth: modDiffText.implicitWidth + Style.space(6)
                   implicitHeight: modDiffText.implicitHeight + Style.space(2)
                   radius: Style.cornerRadius * 0.3
@@ -1304,32 +1440,17 @@ Rectangle {
                   }
                 }
               }
-
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: Boolean(root.selectedSnapshot && root.selectedSnapshot.shortHash)
-                text: "• " + (root.selectedSnapshot ? root.selectedSnapshot.shortHash : "")
-                color: root.secondaryText
-                font.family: "monospace"
-                font.pixelSize: Style.font.caption * 0.8
-              }
-
-              // Navigation hint
-              Text {
-                anchors.verticalCenter: parent.verticalCenter
-                visible: (root.snapshotSection === "preview")
-                text: "• j/k nav  c recover  y copy"
-                color: Color.accent
-                font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                font.pixelSize: Style.font.caption * 0.75
-              }
             }
 
             // Task List
             ListView {
               id: inspectedTaskList
-              width: parent.width
-              height: parent.height - previewHeader.implicitHeight - Style.space(4)
+              visible: !root.isInspecting && root.previewTasks.length > 0
+              anchors.top: previewHeaderCol.bottom
+              anchors.topMargin: Style.space(4)
+              anchors.bottom: parent.bottom
+              anchors.left: parent.left
+              anchors.right: parent.right
               clip: true
               boundsBehavior: Flickable.StopAtBounds
               spacing: Style.space(2)
@@ -1349,8 +1470,9 @@ Rectangle {
                 readonly property bool isMissingFromStore: Boolean(modelData.isMissing)
                 readonly property bool isArchivedInStore: Boolean(modelData.isArchived)
                 readonly property string status: modelData.diffStatus || "unchanged"
+                readonly property bool isArchivedRemoval: status === "removed" && isArchivedInStore
 
-                width: inspectedTaskList.width
+                width: inspectedTaskList.width - (inspectedTaskList.contentHeight > inspectedTaskList.height ? Style.space(10) : 0)
                 implicitHeight: taskRow.implicitHeight + Style.space(4)
                 radius: Style.cornerRadius * 0.4
                 color: isCurrent
@@ -1379,31 +1501,35 @@ Rectangle {
                   anchors.rightMargin: Style.space(4)
                   spacing: Style.space(6)
 
-                  // Status Icon
+                  // Status Icon (calm completed icon for archived removals, red minus only for real deletions)
                   Text {
                     anchors.verticalCenter: parent.verticalCenter
-                    text: taskItemDelegate.status === "removed"
-                      ? "󰍴"
-                      : (taskItemDelegate.status === "added"
-                          ? "󰐕"
-                          : (taskItemDelegate.modelData.done ? "󰄲" : "󰄱"))
-                    color: taskItemDelegate.status === "removed"
-                      ? Color.urgent
-                      : (taskItemDelegate.status === "added"
-                          ? Color.accent
-                          : (taskItemDelegate.modelData.done
-                              ? root.secondaryText
-                              : (taskItemDelegate.isMissingFromStore ? Color.accent : root.barForeground)))
+                    text: taskItemDelegate.isArchivedRemoval
+                      ? "󰄲"
+                      : (taskItemDelegate.status === "removed"
+                          ? "󰍴"
+                          : (taskItemDelegate.status === "added"
+                              ? "󰐕"
+                              : (taskItemDelegate.modelData.done ? "󰄲" : "󰄱")))
+                    color: taskItemDelegate.isArchivedRemoval
+                      ? root.secondaryText
+                      : (taskItemDelegate.status === "removed"
+                          ? Color.urgent
+                          : (taskItemDelegate.status === "added"
+                              ? Color.accent
+                              : (taskItemDelegate.modelData.done
+                                  ? root.secondaryText
+                                  : (taskItemDelegate.isMissingFromStore ? Color.accent : root.barForeground))))
                     font.family: root.bar ? root.bar.fontFamily : Style.font.family
                     font.pixelSize: Style.font.caption * 0.85
-                    font.bold: taskItemDelegate.status === "removed" || taskItemDelegate.status === "added"
+                    font.bold: (!taskItemDelegate.isArchivedRemoval && taskItemDelegate.status === "removed") || taskItemDelegate.status === "added"
                   }
 
-                  // Diff Status Badge
+                  // Diff Status Badge (suppressed for archived removals since archivedBadge labels them cleanly)
                   Rectangle {
                     id: diffBadge
                     anchors.verticalCenter: parent.verticalCenter
-                    visible: taskItemDelegate.status !== "unchanged"
+                    visible: taskItemDelegate.status !== "unchanged" && !taskItemDelegate.isArchivedRemoval
                     implicitWidth: diffBadgeText.implicitWidth + Style.space(6)
                     implicitHeight: diffBadgeText.implicitHeight + Style.space(2)
                     radius: Style.cornerRadius * 0.3
@@ -1424,7 +1550,7 @@ Rectangle {
                                 ? "Done"
                                 : (taskItemDelegate.status === "reopened"
                                     ? "Reopened"
-                                    : "Modified")))
+                                    : (taskItemDelegate.modelData.diffDetail ? ("Modified · " + taskItemDelegate.modelData.diffDetail) : "Modified"))))
                       color: taskItemDelegate.status === "removed"
                         ? Color.urgent
                         : (taskItemDelegate.status === "added" ? Color.accent : root.secondaryText)
@@ -1459,12 +1585,14 @@ Rectangle {
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.max(Style.space(40), parent.width - (diffBadge.visible ? diffBadge.implicitWidth + Style.space(6) : 0) - (profBadge.visible ? profBadge.implicitWidth + Style.space(6) : 0) - (archivedBadge.visible ? archivedBadge.implicitWidth + Style.space(6) : 0) - (recoverBadge.visible ? recoverBadge.implicitWidth + Style.space(6) : 0) - Style.space(24))
                     text: taskItemDelegate.modelData.title || ""
-                    color: taskItemDelegate.status === "removed"
-                      ? Color.urgent
-                      : (taskItemDelegate.modelData.done ? root.secondaryText : root.barForeground)
+                    color: taskItemDelegate.isArchivedRemoval
+                      ? root.secondaryText
+                      : (taskItemDelegate.status === "removed"
+                          ? Color.urgent
+                          : (taskItemDelegate.modelData.done ? root.secondaryText : root.barForeground))
                     font.family: root.bar ? root.bar.fontFamily : Style.font.family
                     font.pixelSize: Style.font.caption * 0.85
-                    font.strikeout: taskItemDelegate.status === "removed"
+                    font.strikeout: taskItemDelegate.status === "removed" && !taskItemDelegate.isArchivedInStore
                     elide: Text.ElideRight
                   }
 
@@ -1523,18 +1651,24 @@ Rectangle {
               }
             }
 
-            // Empty state for snapshot with 0 tasks
+            // Loading / Empty state for snapshot preview
             Item {
-              visible: root.previewTasks.length === 0
-              width: parent.width
-              height: parent.height - previewHeader.implicitHeight - Style.space(4)
+              visible: root.isInspecting || root.previewTasks.length === 0
+              anchors.top: previewHeaderCol.bottom
+              anchors.topMargin: Style.space(4)
+              anchors.bottom: parent.bottom
+              anchors.left: parent.left
+              anchors.right: parent.right
 
               Text {
                 anchors.centerIn: parent
-                text: "No active tasks recorded in this snapshot"
+                text: root.isInspecting
+                  ? "Loading snapshot diff…"
+                  : "No active tasks recorded in this snapshot"
                 color: root.secondaryText
                 font.family: root.bar ? root.bar.fontFamily : Style.font.family
                 font.pixelSize: Style.font.caption * 0.85
+                font.italic: true
               }
             }
           }
@@ -1545,11 +1679,11 @@ Rectangle {
           width: parent.width
         }
 
-        // Actions Footer (bounded feedback pill on right, never overflows)
+        // Actions Footer (bounded feedback pill or subtle keyboard hint on right, never overflows)
         Item {
           id: actionFooter
           width: parent.width
-          implicitHeight: Math.max(actionRow.implicitHeight, feedbackPill.implicitHeight)
+          implicitHeight: Math.max(actionRow.implicitHeight, feedbackPill.implicitHeight, tab0HintText.implicitHeight)
 
           Row {
             id: actionRow
@@ -1606,14 +1740,14 @@ Rectangle {
             }
           }
 
-          // Visual feedback pill for recovery, rollback, and copy actions
+          // Visual feedback pill (active) or subtle keyboard shortcut hint (idle)
           Item {
             id: feedbackSlot
             anchors.left: actionRow.right
             anchors.right: parent.right
             anchors.leftMargin: Style.space(8)
             anchors.verticalCenter: parent.verticalCenter
-            implicitHeight: feedbackPill.implicitHeight
+            implicitHeight: Math.max(feedbackPill.implicitHeight, tab0HintText.implicitHeight)
 
             Rectangle {
               id: feedbackPill
@@ -1654,6 +1788,19 @@ Rectangle {
                 }
               }
             }
+
+            Text {
+              id: tab0HintText
+              visible: !root.feedbackMessage
+              anchors.verticalCenter: parent.verticalCenter
+              width: parent.width
+              horizontalAlignment: Text.AlignRight
+              text: "K options  •  / search  •  Tab preview"
+              color: root.secondaryText
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption * 0.82
+              elide: Text.ElideRight
+            }
           }
         }
       }
@@ -1662,8 +1809,11 @@ Rectangle {
     // Tab 1: Sync & Remote Settings
     Item {
       visible: root.activeTab === 1
-      width: parent.width
-      height: parent.height - y - Style.space(8)
+      anchors.top: modalTopSection.bottom
+      anchors.topMargin: Style.space(8)
+      anchors.bottom: parent.bottom
+      anchors.left: parent.left
+      anchors.right: parent.right
 
       Column {
         anchors.left: parent.left
@@ -1751,8 +1901,14 @@ Rectangle {
           Keys.onReturnPressed: function(event) {
             event.accepted = true
             if (root.barWidget && typeof root.barWidget.setRemoteUrl === "function") {
-              root.barWidget.setRemoteUrl(remoteField.text)
-              root.showFeedback("Remote URL saved", false, "󰄲")
+              var res = root.barWidget.setRemoteUrl(remoteField.text)
+              if (res === "invalid_url") {
+                root.showFeedback("Invalid Git remote URL", true, "󰅖")
+              } else if (res === "removed") {
+                root.showFeedback("Remote removed", false, "󰄲")
+              } else {
+                root.showFeedback("Remote URL saved", false, "󰄲")
+              }
             }
             remoteField.focus = false
             root.syncFocusIndex = 1
@@ -1761,8 +1917,14 @@ Rectangle {
           Keys.onEnterPressed: function(event) {
             event.accepted = true
             if (root.barWidget && typeof root.barWidget.setRemoteUrl === "function") {
-              root.barWidget.setRemoteUrl(remoteField.text)
-              root.showFeedback("Remote URL saved", false, "󰄲")
+              var res = root.barWidget.setRemoteUrl(remoteField.text)
+              if (res === "invalid_url") {
+                root.showFeedback("Invalid Git remote URL", true, "󰅖")
+              } else if (res === "removed") {
+                root.showFeedback("Remote removed", false, "󰄲")
+              } else {
+                root.showFeedback("Remote URL saved", false, "󰄲")
+              }
             }
             remoteField.focus = false
             root.syncFocusIndex = 1
@@ -1782,8 +1944,14 @@ Rectangle {
             hasCursor: (root.activeTab === 1) && (root.syncFocusIndex === 1)
             onClicked: {
               if (root.barWidget && typeof root.barWidget.autoSetupGitRemote === "function") {
-                root.barWidget.autoSetupGitRemote(remoteField.text)
-                root.showFeedback("Setting up GitHub repo...", false, "󰊤")
+                var setupRes = root.barWidget.autoSetupGitRemote(remoteField.text)
+                if (setupRes === "invalid_repo_name") {
+                  root.showFeedback("Invalid repository name", true, "󰅖")
+                } else if (setupRes === "already_running") {
+                  root.showFeedback("GitHub setup already running...", false, "󰊤")
+                } else {
+                  root.showFeedback("Setting up GitHub repo...", false, "󰊤")
+                }
               }
               root.forceActiveFocus()
             }
@@ -1806,8 +1974,14 @@ Rectangle {
             hasCursor: (root.activeTab === 1) && (root.syncFocusIndex === 2)
             onClicked: {
               if (root.barWidget && typeof root.barWidget.setRemoteUrl === "function") {
-                root.barWidget.setRemoteUrl(remoteField.text)
-                root.showFeedback("Remote URL saved", false, "󰄲")
+                var res = root.barWidget.setRemoteUrl(remoteField.text)
+                if (res === "invalid_url") {
+                  root.showFeedback("Invalid Git remote URL", true, "󰅖")
+                } else if (res === "removed") {
+                  root.showFeedback("Remote removed", false, "󰄲")
+                } else {
+                  root.showFeedback("Remote URL saved", false, "󰄲")
+                }
               }
               root.forceActiveFocus()
             }

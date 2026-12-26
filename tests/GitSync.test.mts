@@ -945,6 +945,35 @@ test("sliceUtf8Bytes & parseGitCatFileBatch: handles missing entries and multi-b
   assert.equal(parsed[1], null);
 });
 
+test("computeSnapshotDiff: detects dueDate and reminders[] modifications with accurate diffDetail", () => {
+  const parentTasks = [
+    { id: 1, title: "Due task", done: false, profile: "work", dueDate: "2026-10-10T23:59:00.000Z", reminders: [] },
+    { id: 2, title: "Rem task", done: false, profile: "work", dueDate: null, reminders: [{ id: "r1", time: "2026-10-10T09:00:00.000Z" }] },
+    { id: 3, title: "Same task", done: false, profile: "work", dueDate: null, reminders: [] }
+  ];
+  const snapshotTasks = [
+    { id: 1, title: "Due task", done: false, profile: "work", dueDate: "2026-10-12T23:59:00.000Z", reminders: [] },
+    { id: 2, title: "Rem task", done: false, profile: "work", dueDate: null, reminders: [{ id: "r1", time: "2026-10-10T09:00:00.000Z" }, { id: "r2", time: "2026-10-11T09:00:00.000Z" }] },
+    { id: 3, title: "Same task", done: false, profile: "work", dueDate: null, reminders: [] }
+  ];
+
+  const diff = computeSnapshotDiff(snapshotTasks, parentTasks, snapshotTasks, []);
+  assert.equal(diff.summary.modified, 2);
+  assert.equal(diff.summary.unchanged, 1);
+  assert.equal(diff.hasChanges, true);
+
+  const dueEntry = diff.tasks.find((t: any) => t.id === 1);
+  const remEntry = diff.tasks.find((t: any) => t.id === 2);
+  const sameEntry = diff.tasks.find((t: any) => t.id === 3);
+
+  assert.equal(dueEntry.diffStatus, "modified");
+  assert.equal(dueEntry.diffDetail, "due");
+  assert.equal(remEntry.diffStatus, "modified");
+  assert.equal(remEntry.diffDetail, "reminder");
+  assert.equal(sameEntry.diffStatus, "unchanged");
+});
+
+
 
 
 

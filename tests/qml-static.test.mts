@@ -1613,7 +1613,7 @@ test("Security & Privacy Baseline: Git commit shell safety and notification argv
 
   // 3. Local snapshot inspector must be safely scoped and wired
   assert.ok(
-    barWidget.includes('command: ["git", "-C", root.dataDirPath, "show", root.inspectingHash + ":todos.json"]') &&
+    barWidget.includes('command: ["git", "-C", root.dataDirPath, "show", root._activeInspectHash + ":todos.json"]') &&
       barWidget.includes('/^[0-9a-fA-F]{4,40}$/.test(h)') &&
       barWidget.includes('property var inspectedSnapshotTasks: []'),
     "BarWidget must safely scope git show inspection and validate hash input"
@@ -1626,7 +1626,7 @@ test("Security & Privacy Baseline: Git commit shell safety and notification argv
       gitModal.includes('ensurePreviewVisible') &&
       gitModal.includes('- Deleted') &&
       gitModal.includes('+ Added') &&
-      gitModal.includes('font.strikeout: taskItemDelegate.status === "removed"'),
+      gitModal.includes('font.strikeout: taskItemDelegate.status === "removed" && !taskItemDelegate.isArchivedInStore'),
     "GitModal must provide snapshot task preview drawer with recoverable indicator, diff status, and vim/tab navigation"
   );
   assert.ok(
@@ -2652,6 +2652,97 @@ test("QuickAdd Ctrl+Backspace & Ctrl+Delete Draft Clear Contract", () => {
     "DESIGN.md must document Ctrl+Backspace/Ctrl+Delete draft discard across title, notes, and normal mode"
   );
 });
+
+test("Uniform Panel Sizing, Zero-Double-Padding Modals & Git/Archive Hardening Contracts", () => {
+  const panelQml = fs.readFileSync(path.join(repoDir, "Panel.qml"), "utf8");
+  const panelContent = fs.readFileSync(path.join(repoDir, "PanelContent.qml"), "utf8");
+  const barWidget = fs.readFileSync(path.join(repoDir, "BarWidget.qml"), "utf8");
+  const gitModal = fs.readFileSync(path.join(repoDir, "ui", "GitModal.qml"), "utf8");
+  const archiveModal = fs.readFileSync(path.join(repoDir, "ui", "ArchiveModal.qml"), "utf8");
+  const helpModal = fs.readFileSync(path.join(repoDir, "ui", "HelpModal.qml"), "utf8");
+  const design = fs.readFileSync(path.join(repoDir, "DESIGN.md"), "utf8");
+
+  // 1. Uniform, screen-clamped panel dimensions independent of task count or modal state
+  assert.ok(
+    panelQml.includes("contentWidth: panel.fittedContentWidth(Style.space(480))") &&
+      panelQml.includes("contentHeight: panel.fittedContentHeight(Style.space(648))") &&
+      !panelQml.includes("Math.max(panelContent.implicitHeight"),
+    "Panel.qml must use uniform screen-clamped dimensions (~480x680 outer) without resizing on task count or modal toggles"
+  );
+
+  // 2. PanelContent pins top/bottom chrome around taskViewport, hides content for ArchiveModal, and removes modal double-padding
+  assert.ok(
+    panelContent.includes("id: topSection") &&
+      panelContent.includes("id: taskViewport") &&
+      panelContent.includes("id: bottomSection") &&
+      panelContent.includes("opacity: (root.showKeyHelp || root.showGitModal || root.showArchiveModal) ? 0 : 1"),
+    "PanelContent must anchor topSection/bottomSection around flexible taskViewport and hide content behind ArchiveModal"
+  );
+  for (const modalId of ["id: helpModal", "id: gitModal", "id: archiveModal"]) {
+    const start = panelContent.indexOf(modalId);
+    const slice = panelContent.slice(start, start + 220);
+    assert.ok(
+      slice.includes("contentMargin: 0"),
+      `PanelContent must pass contentMargin: 0 to ${modalId} to prevent double padding inside KeyboardPanel`
+    );
+  }
+  assert.ok(
+    gitModal.includes("property real contentMargin: Style.space(12)") &&
+      archiveModal.includes("property real contentMargin: Style.space(12)") &&
+      helpModal.includes("property real contentMargin: Style.space(12)"),
+    "GitModal, ArchiveModal, and HelpModal must declare configurable contentMargin defaulting to Style.space(12) for standalone use"
+  );
+
+  // 3. BarWidget race-free snapshot inspection & Process-backed rollback
+  assert.ok(
+    barWidget.includes("property bool isInspectingSnapshot: false") &&
+      barWidget.includes("property string _activeInspectHash:") &&
+      barWidget.includes("property string _pendingInspectHash:") &&
+      barWidget.includes("id: rollbackProc") &&
+      barWidget.includes('git cat-file -e "$2:todos-archive.json"'),
+    "BarWidget must queue rapid inspectSnapshot calls without mixing commits and execute rollback via tracked Process handling optional todos-archive.json"
+  );
+
+  // 4. GitModal anchored layout, non-overflowing preview header, loading/empty state, archived-vs-deleted styling, search/pagination/remote guards
+  assert.ok(
+    gitModal.includes("id: tab0BottomSection") &&
+      gitModal.includes("anchors.bottom: tab0BottomSection.top") &&
+      gitModal.includes("id: diffPillsFlow") &&
+      gitModal.includes("summary.reopened > 0") &&
+      gitModal.includes("readonly property bool isArchivedRemoval: status === \"removed\" && isArchivedInStore") &&
+      gitModal.includes("visible: !root.isInspecting && root.previewTasks.length > 0") &&
+      gitModal.includes("Loading snapshot diff…") &&
+      gitModal.includes("snapshotList.contentHeight > snapshotList.height ? Style.space(10) : 0") &&
+      gitModal.includes("if (atYEnd && !root.searchActive && count > 0") &&
+      gitModal.includes('if (res === "invalid_url")') &&
+      gitModal.includes('if (setupRes === "invalid_repo_name")') &&
+      gitModal.includes("function _initForOpen()"),
+    "GitModal must enforce anchored non-clipping layout, wrapping diff pills, archived-vs-deleted distinction, loading/empty preview states, scrollbar clearance, search pagination guard, remote return validation, and binding-safe open"
+  );
+
+  // 5. ArchiveModal anchored layout, scrollbar clearance, two-stage search Esc + Down/Tab, and binding-safe open
+  assert.ok(
+    archiveModal.includes("id: archiveListContainer") &&
+      archiveModal.includes("id: archiveBottomSection") &&
+      archiveModal.includes("archiveList.contentHeight > archiveList.height ? Style.space(10) : 0") &&
+      archiveModal.includes("deletedList.contentHeight > deletedList.height ? Style.space(10) : 0") &&
+      archiveModal.includes("if (searchField.text.length > 0)") &&
+      archiveModal.includes("Keys.onDownPressed:") &&
+      archiveModal.includes("Keys.onTabPressed:") &&
+      archiveModal.includes("function _initForOpen()"),
+    "ArchiveModal must enforce anchored layout, scrollbar clearance, two-stage search Escape with Down/Tab list jump, and binding-safe open"
+  );
+
+  // 6. DESIGN.md sync
+  assert.ok(
+    design.includes("Style.space(480)") &&
+      design.includes("Style.space(648)") &&
+      design.includes("contentMargin: 0") &&
+      design.includes("BarWidget.rollbackProc"),
+    "DESIGN.md must document uniform panel sizing, zero modal double-padding, and GitModal/ArchiveModal hardening"
+  );
+});
+
 
 
 

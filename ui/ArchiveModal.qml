@@ -21,6 +21,8 @@ Rectangle {
   id: root
 
   property bool isOpen: false
+  property real contentMargin: Style.space(12)
+  property bool _initializedForOpen: false
   property var bar: null
   property var barWidget: null
   property color barForeground: root.bar ? root.bar.foreground : Color.foreground
@@ -99,8 +101,9 @@ Rectangle {
     ensureVisible()
   }
 
-  function open() {
-    isOpen = true
+  function _initForOpen() {
+    if (root._initializedForOpen) return
+    root._initializedForOpen = true
     activeTab = 0
     showMenu = false
     menuIndex = 0
@@ -111,29 +114,37 @@ Rectangle {
     Qt.callLater(function() { root.forceActiveFocus() })
   }
 
+  function open() {
+    if (!isOpen) {
+      isOpen = true
+    } else {
+      root._initForOpen()
+    }
+  }
+
   onIsOpenChanged: {
     if (isOpen) {
-      activeTab = 0
+      root._initForOpen()
+    } else {
+      root._initializedForOpen = false
       showMenu = false
       menuIndex = 0
-      selectedIndex = 0
       searchActive = false
       searchQuery = ""
-      refresh()
-      Qt.callLater(function() { root.forceActiveFocus() })
-    } else {
-      showMenu = false
-      menuIndex = 0
+      if (typeof searchField !== "undefined" && searchField) searchField.text = ""
     }
   }
 
   function close() {
-    if (searchActive && searchQuery.length > 0) {
+    if (!isOpen) return
+    if (searchActive) {
       closeSearch()
       return
     }
-    isOpen = false
     root.closeRequested()
+    if (isOpen) {
+      isOpen = false
+    }
   }
 
   function activateSearch() {
@@ -562,10 +573,16 @@ Rectangle {
     z: -1
   }
 
-  Column {
+  Item {
     anchors.fill: parent
-    anchors.margins: Style.space(12)
-    spacing: Style.space(8)
+    anchors.margins: root.contentMargin
+
+    Column {
+      id: archiveTopSection
+      anchors.top: parent.top
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
     // Header
     Item {
@@ -822,7 +839,21 @@ Rectangle {
           onAccepted: root.handleSearchAccepted()
           Keys.onEscapePressed: function(event) {
             event.accepted = true
-            root.closeSearch()
+            if (searchField.text.length > 0) {
+              searchField.text = ""
+              root.searchQuery = ""
+              root.selectedIndex = 0
+            } else {
+              root.closeSearch()
+            }
+          }
+          Keys.onDownPressed: function(event) {
+            event.accepted = true
+            root.handleSearchAccepted()
+          }
+          Keys.onTabPressed: function(event) {
+            event.accepted = true
+            root.handleSearchAccepted()
           }
         }
       }
@@ -834,21 +865,32 @@ Rectangle {
         text: ""
         fontSize: Style.font.caption
         fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-        tooltipText: "Clear filter"
+        tooltipText: searchField.text.length > 0 ? "Clear filter" : "Close filter"
         onClicked: {
-          root.searchQuery = ""
-          if (searchField) searchField.text = ""
-          root.forceActiveFocus()
+          if (searchField && searchField.text.length > 0) {
+            root.searchQuery = ""
+            searchField.text = ""
+            root.selectedIndex = 0
+            searchField.forceActiveFocus()
+          } else {
+            root.closeSearch()
+          }
         }
       }
     }
 
     PanelSeparator { width: parent.width }
+    }
 
-    // Virtualized lists: only visible delegates are instantiated.
+    // Virtualized lists: only visible delegates are instantiated (anchored so footer never clips).
     Item {
-      width: parent.width
-      height: Math.max(Style.space(80), parent.height - y - archiveFooterSep.implicitHeight - actionRow.implicitHeight - Style.space(16))
+      id: archiveListContainer
+      anchors.top: archiveTopSection.bottom
+      anchors.topMargin: Style.space(8)
+      anchors.bottom: archiveBottomSection.top
+      anchors.bottomMargin: Style.space(8)
+      anchors.left: parent.left
+      anchors.right: parent.right
 
       ListView {
         id: archiveList
@@ -871,7 +913,7 @@ Rectangle {
           required property int index
 
           readonly property bool isSelected: (root.activeTab === 0) && (root.selectedIndex === index)
-          width: archiveList.width
+          width: archiveList.width - (archiveList.contentHeight > archiveList.height ? Style.space(10) : 0)
           implicitHeight: itemLayout.implicitHeight + Style.space(10)
           radius: Style.cornerRadius
           color: isSelected
@@ -1026,7 +1068,7 @@ Rectangle {
 
           readonly property bool isSelected: (root.activeTab === 1) && (root.selectedIndex === index)
           readonly property bool isGitSource: Boolean(modelData && modelData.deletedSource === "git")
-          width: deletedList.width
+          width: deletedList.width - (deletedList.contentHeight > deletedList.height ? Style.space(10) : 0)
           implicitHeight: deletedItemLayout.implicitHeight + Style.space(10)
           radius: Style.cornerRadius
           color: isSelected
@@ -1211,72 +1253,80 @@ Rectangle {
       }
     }
 
-    PanelSeparator {
-      id: archiveFooterSep
-      width: parent.width
-    }
+    Column {
+      id: archiveBottomSection
+      anchors.bottom: parent.bottom
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
-    // Footer: instant feedback pill (0ms) or keyboard action hints
-    Item {
-      id: actionRow
-      width: parent.width
-      implicitHeight: Math.max(archiveHintText.implicitHeight, archiveFeedbackPill.implicitHeight)
-
-      Rectangle {
-        id: archiveFeedbackPill
-        visible: root.feedbackMessage.length > 0
-        anchors.left: parent.left
-        anchors.verticalCenter: parent.verticalCenter
-        width: Math.min(parent.width, archiveFeedbackContent.implicitWidth + Style.space(14))
-        implicitHeight: archiveFeedbackContent.implicitHeight + Style.space(6)
-        radius: Style.cornerRadius * 0.4
-        color: Util.alpha(Color.accent, 0.16)
-        border.width: 1
-        border.color: Util.alpha(Color.accent, 0.45)
-
-        Row {
-          id: archiveFeedbackContent
-          anchors.centerIn: parent
-          spacing: Style.space(5)
-
-          Text {
-            id: archiveFeedbackIcon
-            anchors.verticalCenter: parent.verticalCenter
-            text: root.feedbackIcon
-            color: Color.accent
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: Style.font.caption * 0.95
-          }
-
-          Text {
-            anchors.verticalCenter: parent.verticalCenter
-            width: Math.min(implicitWidth, Math.max(Style.space(20), actionRow.width - archiveFeedbackIcon.implicitWidth - Style.space(22)))
-            text: root.feedbackMessage
-            color: Color.accent
-            font.family: root.bar ? root.bar.fontFamily : Style.font.family
-            font.pixelSize: Style.font.caption * 0.85
-            font.bold: true
-            elide: Text.ElideRight
-          }
-        }
+      PanelSeparator {
+        id: archiveFooterSep
+        width: parent.width
       }
 
-      Text {
-        id: archiveHintText
-        visible: root.feedbackMessage.length === 0
-        anchors.verticalCenter: parent.verticalCenter
+      // Footer: instant feedback pill (0ms) or keyboard action hints
+      Item {
+        id: actionRow
         width: parent.width
-        text: "K options  •  Enter restore  •  x hold delete  •  / filter"
-        color: root.secondaryText
-        font.family: root.bar ? root.bar.fontFamily : Style.font.family
-        font.pixelSize: Style.font.caption * 0.85
-        elide: Text.ElideRight
+        implicitHeight: Math.max(archiveHintText.implicitHeight, archiveFeedbackPill.implicitHeight)
 
-        HoverHandler { id: archiveHintHover }
-        PanelToolTip {
-          visible: archiveHintHover.hovered && archiveHintText.truncated
-          text: archiveHintText.text
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+        Rectangle {
+          id: archiveFeedbackPill
+          visible: root.feedbackMessage.length > 0
+          anchors.left: parent.left
+          anchors.verticalCenter: parent.verticalCenter
+          width: Math.min(parent.width, archiveFeedbackContent.implicitWidth + Style.space(14))
+          implicitHeight: archiveFeedbackContent.implicitHeight + Style.space(6)
+          radius: Style.cornerRadius * 0.4
+          color: Util.alpha(Color.accent, 0.16)
+          border.width: 1
+          border.color: Util.alpha(Color.accent, 0.45)
+
+          Row {
+            id: archiveFeedbackContent
+            anchors.centerIn: parent
+            spacing: Style.space(5)
+
+            Text {
+              id: archiveFeedbackIcon
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.feedbackIcon
+              color: Color.accent
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption * 0.95
+            }
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.min(implicitWidth, Math.max(Style.space(20), actionRow.width - archiveFeedbackIcon.implicitWidth - Style.space(22)))
+              text: root.feedbackMessage
+              color: Color.accent
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption * 0.85
+              font.bold: true
+              elide: Text.ElideRight
+            }
+          }
+        }
+
+        Text {
+          id: archiveHintText
+          visible: root.feedbackMessage.length === 0
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width
+          text: "K options  •  Enter restore  •  x hold delete  •  / filter"
+          color: root.secondaryText
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.caption * 0.85
+          elide: Text.ElideRight
+
+          HoverHandler { id: archiveHintHover }
+          PanelToolTip {
+            visible: archiveHintHover.hovered && archiveHintText.truncated
+            text: archiveHintText.text
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          }
         }
       }
     }

@@ -16,6 +16,7 @@ Panel {
   property var barWidget: null
   property alias keyCatcher: keyCatcher
   property alias panelContent: panelContent
+  property alias keyboardPanel: panel
 
   property string detectedShortcut: detectedPanelShortcut
   property string detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
@@ -144,14 +145,13 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(400))
-    // When a modal is open, enforce a minimum panel height so the modal
-    // always has enough room to render, independent of task-list content count.
-    contentHeight: panel.fittedContentHeight(
-      (panelContent.showKeyHelp || panelContent.showGitModal || panelContent.showArchiveModal || panelContent.showTaskMenu || panelContent.showReminderPickerModal || panelContent.showDatePickerModal)
-        ? Math.max(panelContent.implicitHeight, Style.space(380))
-        : panelContent.implicitHeight
-    )
+    // Uniform, generous dimensions shared by the main task list and every
+    // in-panel modal (Git, Archive & Trash, Help, Pickers) so switching tabs,
+    // filtering, expanding drawers, or opening/closing modals never resizes
+    // the card. fittedContentWidth / fittedContentHeight clamp automatically
+    // on smaller screens.
+    contentWidth: panel.fittedContentWidth(Style.space(480))
+    contentHeight: panel.fittedContentHeight(Style.space(648))
 
     property bool _returnHandledThisFrame: false
 

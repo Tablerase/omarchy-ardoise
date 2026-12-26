@@ -2703,3 +2703,362 @@ ShellRoot {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Quickshell Panel Uniform Sizing, GitModal Race-Free Inspect/Rollback & ArchiveModal Two-Stage Search [local-only]", (t) => {
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
+    return;
+  }
+  const quickshellPath = findOnPath("quickshell");
+  if (!quickshellPath) {
+    t.skip("quickshell binary not found on system PATH");
+    return;
+  }
+  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
+  const commonsDir = path.join(omarchyPath, "shell", "Commons");
+  const uiDir = path.join(omarchyPath, "shell", "Ui");
+  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
+    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
+    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-panel-git-size-"));
+  try {
+    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
+    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
+    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
+
+    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
+    fs.mkdirSync(dataDir, { recursive: true });
+
+    // Seed a real Git repo with 3 commits, including Commit 1 WITHOUT todos-archive.json
+    spawnSync("git", ["init", "-b", "main", dataDir]);
+    spawnSync("git", ["-C", dataDir, "config", "user.name", "TestUser"]);
+    spawnSync("git", ["-C", dataDir, "config", "user.email", "test@example.com"]);
+    spawnSync("git", ["-C", dataDir, "config", "commit.gpgsign", "false"]);
+
+    const store1 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "emptyprof"],
+      todos: [
+        { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
+        { id: 20, title: "Commit 1 task B", description: "", profile: "personal", done: false, createdAt: 1001 }
+      ]
+    };
+    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store1, null, 2) + "\n", "utf8");
+    spawnSync("git", ["-C", dataDir, "add", "todos.json"]);
+    spawnSync("git", ["-C", dataDir, "commit", "-m", "[omarchy] Initial tasks (2 pending)"]);
+    const hash1 = spawnSync("git", ["-C", dataDir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+
+    const store2 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "emptyprof"],
+      todos: [
+        { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
+        { id: 30, title: "Commit 2 task C", description: "", profile: "personal", done: false, createdAt: 1002, dueDate: "2026-11-01T23:59:00.000Z" }
+      ]
+    };
+    const arc2 = {
+      version: 1,
+      archived: [{ id: 40, title: "Archived item", profile: "personal", createdAt: 900, completedAt: 1002 }],
+      deleted: [{ id: 20, title: "Commit 1 task B", profile: "personal", createdAt: 1001, deletedAt: 1002 }]
+    };
+    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store2, null, 2) + "\n", "utf8");
+    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify(arc2, null, 2) + "\n", "utf8");
+    spawnSync("git", ["-C", dataDir, "add", "todos.json", "todos-archive.json"]);
+    spawnSync("git", ["-C", dataDir, "commit", "-m", "[omarchy] Add #personal task (2 pending)"]);
+    const hash2 = spawnSync("git", ["-C", dataDir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+
+    const store3 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "emptyprof"],
+      todos: [
+        { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
+        { id: 30, title: "Commit 2 task C", description: "", profile: "personal", done: false, createdAt: 1002, dueDate: "2026-11-05T23:59:00.000Z" },
+        { id: 50, title: "Commit 3 task D", description: "", profile: "personal", done: false, createdAt: 1003 }
+      ]
+    };
+    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store3, null, 2) + "\n", "utf8");
+    spawnSync("git", ["-C", dataDir, "add", "todos.json", "todos-archive.json"]);
+    spawnSync("git", ["-C", dataDir, "commit", "-m", "[omarchy] Update #personal task (3 pending)"]);
+    const hash3 = spawnSync("git", ["-C", dataDir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+
+    const harnessQml = `//@ pragma OmarchyLoadPatch
+import QtQuick
+import Quickshell
+import Quickshell.Wayland
+import qs.Commons
+import qs.Ui
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    property string hash1: ${JSON.stringify(hash1)}
+    property string hash2: ${JSON.stringify(hash2)}
+    property string hash3: ${JSON.stringify(hash3)}
+    property bool rollbackSawSuccess: false
+    property string rollbackHashSeen: ""
+
+    PanelWindow {
+        id: fakeBar
+        anchors { top: true; left: true; right: true }
+        implicitHeight: 30
+        color: "transparent"
+        exclusionMode: ExclusionMode.Ignore
+        WlrLayershell.layer: WlrLayer.Overlay
+
+        Item { id: anchor; x: 200; y: 0; width: 40; height: 26 }
+        Plugin.BarWidget { id: barWidget }
+    }
+
+    QtObject {
+        id: fakeBarObj
+        property string position: "top"
+        property real barSize: 26
+        property color foreground: Color.foreground
+        property color urgent: Color.urgent
+        property string fontFamily: "monospace"
+        property var activePopout: null
+        function requestPopout(k) { activePopout = k }
+        function releasePopout(k) { if (activePopout === k) activePopout = null }
+        function notePopoutCard() {}
+        function popoutCardFor() { return null }
+        function switchPanelFrom() { return false }
+        function run(cmd) {}
+    }
+
+    Plugin.Panel {
+        id: todoPanel
+        bar: fakeBarObj
+        anchorItem: anchor
+        barWidget: barWidget
+    }
+
+    Connections {
+        target: barWidget
+        function onGitRollbackCompleted(hash, message, success) {
+            root.rollbackSawSuccess = success
+            root.rollbackHashSeen = hash
+        }
+    }
+
+    function fail(code, msg) {
+        console.error("[PGSZ FAIL] " + msg)
+        Qt.exit(code)
+    }
+
+    function walk(item, out, depth) {
+        if (!item || depth > 40) return out
+        out.push(item)
+        var kids = item.children
+        if (kids) for (var i = 0; i < kids.length; i++) walk(kids[i], out, depth + 1)
+        if (item.contentItem) walk(item.contentItem, out, depth + 1)
+        return out
+    }
+
+    function findButtonByText(rootItem, label) {
+        var all = walk(rootItem, [], 0)
+        for (var i = 0; i < all.length; i++) {
+            if (all[i] && all[i].text === label && all[i].height > 0 && all[i].mapToItem) return all[i]
+        }
+        return null
+    }
+
+    property int baseW: 0
+    property int baseH: 0
+
+    Timer {
+        id: step1
+        interval: 600
+        running: true
+        onTriggered: {
+            todoPanel.open()
+            var kp = todoPanel.keyboardPanel
+            var pc = todoPanel.panelContent
+            root.baseW = kp.contentWidth
+            root.baseH = kp.contentHeight
+
+            if (root.baseW <= 0 || root.baseH <= 0) {
+                fail(101, "Invalid panel dimensions: " + root.baseW + "x" + root.baseH); return
+            }
+
+            // 1. Switching to an empty profile must NOT resize the panel
+            pc.currentFilter = "emptyprof"
+            if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
+                fail(102, "Panel resized on empty profile tab: " + kp.contentWidth + "x" + kp.contentHeight + " vs " + root.baseW + "x" + root.baseH); return
+            }
+
+            // 2. Opening GitModal + Search + Warning banner must NOT resize panel
+            pc.showGitModal = true
+            var gm = pc.gitModal
+            gm.searchActive = true
+            barWidget.gitSnapshotWarning = "Snapshots paused: Commit signing failed because the private key is locked."
+            if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
+                fail(103, "Panel resized on GitModal open: " + kp.contentWidth + "x" + kp.contentHeight); return
+            }
+            if (gm.contentMargin !== 0) {
+                fail(104, "GitModal contentMargin inside PanelContent must be 0, got: " + gm.contentMargin); return
+            }
+            console.log("[PGSZ] uniformSize=" + root.baseW + "x" + root.baseH)
+            step2.start()
+        }
+    }
+
+    Timer {
+        id: step2
+        interval: 500
+        running: false
+        onTriggered: {
+            var pc = todoPanel.panelContent
+            var gm = pc.gitModal
+
+            // Verify Rollback button stays strictly within GitModal vertical bounds even with search + warning banner open
+            var rb = findButtonByText(gm, "Rollback")
+            if (!rb) {
+                fail(120, "Rollback button not found inside GitModal"); return
+            }
+            var rbBottom = rb.mapToItem(gm, 0, rb.height).y
+            if (rbBottom > gm.height + 1) {
+                fail(121, "GitModal actionFooter clipped below modal bounds: rbBottom=" + rbBottom + " gm.height=" + gm.height); return
+            }
+            console.log("[PGSZ] footerFits=1")
+
+            if (!gm.snapshots || gm.snapshots.length < 3) {
+                fail(122, "Expected 3 loaded git snapshots, got: " + (gm.snapshots ? gm.snapshots.length : 0)); return
+            }
+
+            // 3. Rapid-scroll inspectSnapshot race test via real j, j motions (hash3 -> hash2 -> hash1)
+            gm.closeSearch()
+            barWidget.gitSnapshotWarning = ""
+            gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false })
+            gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false })
+            if (gm.selectedIndex !== 2) {
+                fail(123, "Expected selectedIndex=2 after rapid j,j, got " + gm.selectedIndex); return
+            }
+            step3.start()
+        }
+    }
+
+    Timer {
+        id: step3
+        interval: 900
+        running: false
+        onTriggered: {
+            var pc = todoPanel.panelContent
+            var kp = todoPanel.keyboardPanel
+            var gm = pc.gitModal
+
+            if (barWidget.isInspectingSnapshot) {
+                fail(105, "inspectSnapshot still busy after 900ms"); return
+            }
+            if (barWidget.inspectingHash !== root.hash1) {
+                fail(106, "Expected final inspectingHash=" + root.hash1 + ", got " + barWidget.inspectingHash); return
+            }
+            var ids = (barWidget.inspectedSnapshotTasks || []).map(function(t) { return t.id }).sort(function(a, b) { return a - b })
+            if (ids.join(",") !== "10,20") {
+                fail(107, "Rapid inspectSnapshot returned wrong commit tasks: " + ids.join(",")); return
+            }
+            console.log("[PGSZ] raceInspect=1")
+
+            // 4. Close GitModal, verify ArchiveModal uniform size, binding survival & two-stage Escape
+            gm.close()
+            if (pc.showGitModal || gm.isOpen) {
+                fail(108, "GitModal failed to close cleanly"); return
+            }
+
+            pc.openArchiveModal()
+            var am = pc.archiveModal
+            if (!am.isOpen || am.contentMargin !== 0) {
+                fail(109, "ArchiveModal failed to open with contentMargin=0"); return
+            }
+            if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
+                fail(110, "Panel resized on ArchiveModal open"); return
+            }
+            am.activateSearch()
+            am.searchQuery = "Archived"
+            // Escape #1 with searchActive closes search, keeps modal open
+            am.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false })
+            if (am.searchActive || !am.isOpen) {
+                fail(111, "ArchiveModal first Escape should close search while keeping modal open"); return
+            }
+            // Escape #2 closes ArchiveModal
+            am.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false })
+            if (am.isOpen || pc.showArchiveModal) {
+                fail(112, "ArchiveModal second Escape should close modal"); return
+            }
+            // Re-open via declarative property binding to confirm binding was never broken
+            pc.showArchiveModal = true
+            if (!am.isOpen) {
+                fail(113, "ArchiveModal isOpen binding broke after open/close cycle"); return
+            }
+            pc.showArchiveModal = false
+            console.log("[PGSZ] archiveCycle=1")
+
+            // 5. HelpModal keeps exact same uniform panel dimensions
+            pc.showKeyHelp = true
+            if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
+                fail(114, "Panel resized on HelpModal open"); return
+            }
+            pc.showKeyHelp = false
+
+            // 6. Test rollbackProc on legacy commit 1 (no todos-archive.json in that commit)
+            barWidget.rollbackToCommit(root.hash1)
+            step4.start()
+        }
+    }
+
+    Timer {
+        id: step4
+        interval: 900
+        running: false
+        onTriggered: {
+            if (!root.rollbackSawSuccess || root.rollbackHashSeen !== root.hash1) {
+                fail(115, "rollbackProc failed on commit without todos-archive.json: success=" + root.rollbackSawSuccess + " hash=" + root.rollbackHashSeen); return
+            }
+            console.log("[PGSZ] rollbackOk=1")
+            console.log("[PGSZ] done=1")
+            Qt.exit(0)
+        }
+    }
+}
+`;
+    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
+
+    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
+      encoding: "utf8",
+      timeout: 25000,
+      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
+    });
+    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+
+    assert.equal(qsResult.status, 0, "Panel/Git/Archive sizing harness exited non-zero (" + qsResult.status + "):\n" + output);
+    assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
+    assert.ok(/\[PGSZ\] uniformSize=\d+x\d+/.test(output), "uniform size check failed:\n" + output);
+    assert.ok(/\[PGSZ\] footerFits=1/.test(output), "GitModal footer bounds check failed:\n" + output);
+    assert.ok(/\[PGSZ\] raceInspect=1/.test(output), "rapid inspectSnapshot race check failed:\n" + output);
+    assert.ok(/\[PGSZ\] archiveCycle=1/.test(output), "ArchiveModal lifecycle & binding check failed:\n" + output);
+    assert.ok(/\[PGSZ\] rollbackOk=1/.test(output), "rollbackProc legacy-commit check failed:\n" + output);
+    assert.ok(/\[PGSZ\] done=1/.test(output), "harness did not complete:\n" + output);
+
+    // Verify rollback actually wrote commit 1's tasks to disk and created the restore commit
+    const restoredDisk = JSON.parse(fs.readFileSync(path.join(dataDir, "todos.json"), "utf8"));
+    assert.deepEqual(
+      restoredDisk.todos.map((t: any) => t.id).sort((a: number, b: number) => a - b),
+      [10, 20],
+      "rollbackProc must restore todos.json on disk to commit 1's tasks"
+    );
+    const latestCommitMsg = spawnSync("git", ["-C", dataDir, "log", "-n", "1", "--pretty=%s"], { encoding: "utf8" }).stdout.trim();
+    assert.ok(
+      latestCommitMsg.includes("Restored snapshot " + hash1.slice(0, 7)),
+      "rollbackProc must create a restore commit, got: " + latestCommitMsg
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+

@@ -1307,14 +1307,20 @@ Item {
     Qt.callLater(function() { root.ensureProfileVisible(root.currentFilter) })
   }
 
-  implicitWidth: content.implicitWidth
-  implicitHeight: content.implicitHeight
+  implicitWidth: Math.max(topSection.implicitWidth, bottomSection.implicitWidth)
+  implicitHeight: topSection.implicitHeight + bottomSection.implicitHeight + Style.space(16) + (root.filteredTodos.length > 0 ? Math.min(Style.space(492), todoListCol.implicitHeight) : emptyStateText.implicitHeight)
 
-  Column {
+  Item {
     id: content
-    width: parent.width
-    spacing: Style.space(8)
-    opacity: (root.showKeyHelp || root.showGitModal) ? 0 : 1
+    anchors.fill: parent
+    opacity: (root.showKeyHelp || root.showGitModal || root.showArchiveModal) ? 0 : 1
+
+    Column {
+      id: topSection
+      anchors.top: parent.top
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
     // Header
     Item {
@@ -2235,35 +2241,48 @@ Item {
         }
       }
     }
-
-    // Empty state
-    Text {
-      visible: root.filteredTodos.length === 0
-      text: (root.searchActive && root.searchQuery.trim().length > 0)
-        ? ('󰍉 No tasks matching "' + (root.searchQuery.length > 25 ? (root.searchQuery.slice(0, 22) + "…") : root.searchQuery) + '"\nPress Esc to clear search')
-        : (root.currentFilter === "all"
-            ? "No tasks yet. Type a task above and press Enter!"
-            : ("No tasks in #" + (root.currentFilter.length > 20 ? (root.currentFilter.slice(0, 18) + "…") : root.currentFilter) + ". Add one above!"))
-      color: root.secondaryText
-      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-      font.pixelSize: Style.font.caption
-      font.italic: true
-      horizontalAlignment: Text.AlignHCenter
-      wrapMode: Text.Wrap
-      width: parent.width
-      topPadding: Style.space(8)
-      bottomPadding: Style.space(8)
     }
 
-    // Task items list
-    Flickable {
-      id: todoListFlickable
-      visible: root.filteredTodos.length > 0
-      width: parent.width
-      implicitHeight: Math.min(Style.space(420), todoListCol.implicitHeight)
-      contentHeight: todoListCol.implicitHeight
+    // Flexible task viewport filling space between top controls and pinned bottom footer
+    Item {
+      id: taskViewport
+      anchors.top: topSection.bottom
+      anchors.topMargin: Style.space(8)
+      anchors.bottom: bottomSection.top
+      anchors.bottomMargin: Style.space(8)
+      anchors.left: parent.left
+      anchors.right: parent.right
       clip: true
-      boundsBehavior: Flickable.StopAtBounds
+
+      // Empty state
+      Text {
+        id: emptyStateText
+        visible: root.filteredTodos.length === 0
+        anchors.centerIn: parent
+        width: parent.width
+        text: (root.searchActive && root.searchQuery.trim().length > 0)
+          ? ('󰍉 No tasks matching "' + (root.searchQuery.length > 25 ? (root.searchQuery.slice(0, 22) + "…") : root.searchQuery) + '"\nPress Esc to clear search')
+          : (root.currentFilter === "all"
+              ? "No tasks yet. Type a task above and press Enter!"
+              : ("No tasks in #" + (root.currentFilter.length > 20 ? (root.currentFilter.slice(0, 18) + "…") : root.currentFilter) + ". Add one above!"))
+        color: root.secondaryText
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.caption
+        font.italic: true
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        topPadding: Style.space(8)
+        bottomPadding: Style.space(8)
+      }
+
+      // Task items list
+      Flickable {
+        id: todoListFlickable
+        visible: root.filteredTodos.length > 0
+        anchors.fill: parent
+        contentHeight: todoListCol.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
 
       Behavior on contentY {
         enabled: !root._suppressRowTransitions
@@ -3862,13 +3881,21 @@ Item {
           }
         }
       }
+      }
     }
 
-    PanelSeparator { width: parent.width }
+    Column {
+      id: bottomSection
+      anchors.bottom: parent.bottom
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
-    // Footer quick actions (consistent across all profile tabs)
-    Item {
-      id: footerContainer
+      PanelSeparator { width: parent.width }
+
+      // Footer quick actions (consistent across all profile tabs)
+      Item {
+        id: footerContainer
       width: parent.width
       implicitHeight: Math.max(clearBtn.implicitHeight, quickAddBtn.implicitHeight)
 
@@ -3994,12 +4021,14 @@ Item {
         }
       }
     }
+    }
   }
 
   // Keybindings & Vim motions search / cheat-sheet overlay
   Ui.HelpModal {
     id: helpModal
     isOpen: root.showKeyHelp
+    contentMargin: 0
     hasNewRelease: root.hasNewRelease
     bar: root.bar
     barForeground: root.barForeground
@@ -4017,6 +4046,7 @@ Item {
   Ui.GitModal {
     id: gitModal
     isOpen: root.showGitModal
+    contentMargin: 0
     bar: root.bar
     barWidget: root.barWidget
     barForeground: root.barForeground
@@ -4030,6 +4060,7 @@ Item {
   Ui.ArchiveModal {
     id: archiveModal
     isOpen: root.showArchiveModal
+    contentMargin: 0
     bar: root.bar
     barWidget: root.barWidget
     barForeground: root.barForeground
