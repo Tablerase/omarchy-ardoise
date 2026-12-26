@@ -2367,3 +2367,339 @@ ShellRoot {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Quickshell QuickAdd Draft Clear [local-only]: Ctrl+Backspace and Ctrl+Delete reset draft from title, notes, and normal mode while preserving Edit Mode and sub-modals", (t) => {
+  if (!waylandSession) {
+    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
+    return;
+  }
+  const quickshellPath = findOnPath("quickshell");
+  if (!quickshellPath) {
+    t.skip("quickshell binary not found");
+    return;
+  }
+  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
+  const commonsDir = path.join(omarchyPath, "shell", "Commons");
+  const uiDir = path.join(omarchyPath, "shell", "Ui");
+  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
+    if (process.env.CI) {
+      throw new Error("Omarchy shell Commons/Ui modules must be provided in CI (OMARCHY_PATH=" + omarchyPath + ")");
+    }
+    t.skip("Omarchy shell Commons/Ui modules not found");
+    return;
+  }
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-quickadd-clear-"));
+  try {
+    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
+    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
+    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
+
+    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
+    fs.mkdirSync(dataDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dataDir, "todos.json"),
+      JSON.stringify({
+        version: 1,
+        activeProfile: "personal",
+        profiles: ["personal", "work"],
+        todos: [
+          {
+            id: 42,
+            title: "Existing task to edit",
+            description: "Existing task notes",
+            profile: "work",
+            tags: ["ops"],
+            done: false,
+            createdAt: Date.now(),
+            updatedAt: Date.now()
+          }
+        ]
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived: [], deleted: [] }), "utf8");
+
+    const harnessQml = `//@ pragma OmarchyLoadPatch
+import QtQuick
+import Quickshell
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    Plugin.QuickAdd {
+        id: quickAdd
+    }
+
+    Plugin.TaskNotesArea {
+        id: standaloneNotes
+        text: "Panel note words"
+    }
+
+    Timer {
+        interval: 250
+        running: true
+        repeat: false
+        onTriggered: {
+            function fail(code, msg) {
+                console.error("[QACLR FAIL] " + msg)
+                Qt.exit(code)
+            }
+
+            function seedFullDraft() {
+                quickAdd.titleInput.text = "Draft title #bug"
+                quickAdd.showNote = true
+                quickAdd.notesArea.text = "Draft note body"
+                quickAdd.notesArea.textArea.text = "Draft note body"
+                quickAdd.draftDescription = "Draft note body"
+                quickAdd.selectedDueDate = "2026-12-31T23:59:00.000Z"
+                quickAdd.showDueDateOptions = true
+                quickAdd.selectedReminders = ["2026-12-31T10:00:00.000Z"]
+                quickAdd.selectedReminder = "2026-12-31T10:00:00.000Z"
+                quickAdd.showReminderOptions = true
+                quickAdd.addEditTag("urgent")
+                quickAdd.detectedContext = { repo: "test/repo", localPath: "/tmp/repo" }
+                quickAdd.attachLocation = true
+                quickAdd.showTitleError = true
+            }
+
+            function assertDraftCleared(label) {
+                if (quickAdd.hasDraft) { fail(101, label + ": hasDraft remained true"); return false }
+                if (quickAdd.canClearDraft) { fail(102, label + ": canClearDraft remained true"); return false }
+                if (quickAdd.titleInput.text !== "") { fail(103, label + ": titleInput.text not empty: " + quickAdd.titleInput.text); return false }
+                if (quickAdd.draftTitle !== "") { fail(104, label + ": draftTitle not empty"); return false }
+                if (quickAdd.draftDescription !== "") { fail(105, label + ": draftDescription not empty"); return false }
+                if (quickAdd.notesArea.text !== "" || quickAdd.notesArea.textArea.text !== "") {
+                    fail(106, label + ": notesArea text not empty"); return false
+                }
+                if (quickAdd.showNote) { fail(107, label + ": showNote remained true"); return false }
+                if (quickAdd.selectedDueDate !== "" || quickAdd.showDueDateOptions) { fail(108, label + ": dueDate not cleared"); return false }
+                if (quickAdd.selectedReminders.length !== 0 || quickAdd.selectedReminder !== "" || quickAdd.showReminderOptions) {
+                    fail(109, label + ": reminders not cleared"); return false
+                }
+                if (quickAdd.editTags.length !== 0 || quickAdd.activeTags.length !== 0) { fail(110, label + ": tags not cleared"); return false }
+                if (quickAdd.showTitleError) { fail(111, label + ": showTitleError remained true"); return false }
+                if (quickAdd.focusSection !== "title") { fail(112, label + ": focusSection not reset to title: " + quickAdd.focusSection); return false }
+                return true
+            }
+
+            quickAdd.open("{}")
+            if (!quickAdd.opened) { fail(100, "quickAdd failed to open"); return }
+
+            // 1. Title input (insert mode): Ctrl+Backspace clears full draft
+            seedFullDraft()
+            var evTitleBs = { key: Qt.Key_Backspace, text: "\\b", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.handleTitleKeyPress(evTitleBs)
+            if (!evTitleBs.accepted) { fail(120, "titleInput Ctrl+Backspace was not accepted"); return }
+            if (!assertDraftCleared("title-ctrl-bs")) return
+
+            // 1b. Title input: Ctrl+Delete clears full draft
+            seedFullDraft()
+            var evTitleDel = { key: Qt.Key_Delete, text: "", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.handleTitleKeyPress(evTitleDel)
+            if (!evTitleDel.accepted) { fail(121, "titleInput Ctrl+Delete was not accepted"); return }
+            if (!assertDraftCleared("title-ctrl-del")) return
+            console.log("[QACLR] title=1")
+
+            // 2. Notes inner TextArea (insert mode): Ctrl+Backspace & Ctrl+Delete clear full draft
+            seedFullDraft()
+            if (!quickAdd.notesArea.interceptClearShortcut) {
+                fail(130, "notesArea.interceptClearShortcut must be true in Add Mode"); return
+            }
+            var evNotesBs = { key: Qt.Key_Backspace, text: "\\b", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.notesArea.handleTextAreaKeyPress(evNotesBs)
+            if (!evNotesBs.accepted) { fail(131, "notesArea.textArea Ctrl+Backspace was not accepted"); return }
+            if (!assertDraftCleared("notes-ctrl-bs")) return
+
+            // Note-only draft (empty title) cleared via Ctrl+Delete from notes TextArea
+            quickAdd.showNote = true
+            quickAdd.notesArea.textArea.text = "Only a draft note"
+            quickAdd.draftDescription = "Only a draft note"
+            var evNotesDel = { key: Qt.Key_Delete, text: "", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.notesArea.handleTextAreaKeyPress(evNotesDel)
+            if (!evNotesDel.accepted) { fail(132, "notesArea.textArea Ctrl+Delete was not accepted"); return }
+            if (!assertDraftCleared("notes-ctrl-del")) return
+            console.log("[QACLR] notes=1")
+
+            // 3. Normal / navigation mode on card across sections (including reminders, tags, location)
+            var testSections = ["title", "options", "notes", "reminders", "tags", "location", "actions"]
+            for (var s = 0; s < testSections.length; s++) {
+                seedFullDraft()
+                quickAdd.focusSection = testSections[s]
+                quickAdd.applySectionFocus()
+                var useDel = (s % 2 === 1)
+                var evCard = {
+                    key: useDel ? Qt.Key_Delete : Qt.Key_Backspace,
+                    text: useDel ? "" : "\\b",
+                    modifiers: Qt.ControlModifier,
+                    accepted: false
+                }
+                quickAdd.handleCardKeyPress(evCard)
+                if (!evCard.accepted) { fail(140 + s, "card Ctrl+" + (useDel ? "Del" : "BS") + " not accepted in section " + testSections[s]); return }
+                if (!assertDraftCleared("card-" + testSections[s])) return
+            }
+            console.log("[QACLR] normal=1")
+
+            // 4. Option/error-only state (hasDraft === false, canClearDraft === true) still resets
+            quickAdd.showNote = true
+            quickAdd.showTitleError = true
+            if (quickAdd.hasDraft) { fail(150, "hasDraft should be false when only showNote/showTitleError set"); return }
+            if (!quickAdd.canClearDraft) { fail(151, "canClearDraft should be true when showNote/showTitleError set"); return }
+            var evOpt = { key: Qt.Key_Backspace, text: "\\b", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.handleCardKeyPress(evOpt)
+            if (!evOpt.accepted) { fail(152, "card Ctrl+Backspace not accepted for option-only state"); return }
+            if (!assertDraftCleared("option-only")) return
+            console.log("[QACLR] optionOnly=1")
+
+            // 5. Sub-modal / inline search box guard: Ctrl+Backspace must NOT wipe QuickAdd draft
+            seedFullDraft()
+            quickAdd.showProfileSearchBox = true
+            if (!quickAdd.hasSubModalOpen || quickAdd.notesArea.interceptClearShortcut) {
+                fail(160, "showProfileSearchBox must set hasSubModalOpen=true and disable notes interceptClearShortcut"); return
+            }
+            var evSub1 = { key: Qt.Key_Backspace, text: "\\b", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.handleTitleKeyPress(evSub1)
+            if (evSub1.accepted || !quickAdd.hasDraft) {
+                fail(161, "Ctrl+Backspace must not clear draft while profile search box is open"); return
+            }
+            quickAdd.showProfileSearchBox = false
+            quickAdd.showTagSearchBox = true
+            var evSub2 = { key: Qt.Key_Delete, text: "", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.handleCardKeyPress(evSub2)
+            if (evSub2.accepted || !quickAdd.hasDraft) {
+                fail(162, "Ctrl+Delete must not clear draft while tag search box is open"); return
+            }
+            quickAdd.showTagSearchBox = false
+            console.log("[QACLR] submodalGuard=1")
+
+            // 6. Edit Mode protection: Ctrl+Backspace/Ctrl+Delete must NOT wipe edited task or saved add-draft
+            quickAdd.draftTitle = "Preserved add draft"
+            quickAdd.open(JSON.stringify({ mode: "edit", taskId: 42 }))
+            if (!quickAdd.isEditMode) { fail(170, "quickAdd did not enter edit mode"); return }
+            if (quickAdd.canClearDraft) { fail(171, "canClearDraft must be false in Edit Mode"); return }
+            if (quickAdd.notesArea.interceptClearShortcut) { fail(172, "notesArea.interceptClearShortcut must be false in Edit Mode"); return }
+
+            var evEditTitle = { key: Qt.Key_Backspace, text: "\\b", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.handleTitleKeyPress(evEditTitle)
+            if (evEditTitle.accepted) { fail(173, "titleInput must not intercept Ctrl+Backspace in Edit Mode"); return }
+
+            var evEditNotes = { key: Qt.Key_Backspace, text: "\\b", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.notesArea.handleTextAreaKeyPress(evEditNotes)
+            if (evEditNotes.accepted) { fail(174, "notesArea.textArea must not intercept Ctrl+Backspace in Edit Mode"); return }
+
+            var evEditCard = { key: Qt.Key_Delete, text: "", modifiers: Qt.ControlModifier, accepted: false }
+            quickAdd.handleCardKeyPress(evEditCard)
+            if (evEditCard.accepted) { fail(175, "card must not intercept Ctrl+Delete in Edit Mode"); return }
+
+            if (quickAdd.titleInput.text !== "Existing task to edit") {
+                fail(176, "Edit Mode task title was clobbered: " + quickAdd.titleInput.text); return
+            }
+            if (quickAdd.draftTitle !== "Preserved add draft") {
+                fail(177, "Saved add-draft was clobbered during Edit Mode: " + quickAdd.draftTitle); return
+            }
+            quickAdd.dismiss()
+            console.log("[QACLR] editGuard=1")
+
+            // 7. Standalone TaskNotesArea (Panel default): interceptClearShortcut defaults to false
+            if (standaloneNotes.interceptClearShortcut) {
+                fail(180, "standalone TaskNotesArea must default interceptClearShortcut to false"); return
+            }
+            var evPanelNote = { key: Qt.Key_Backspace, text: "\\b", modifiers: Qt.ControlModifier, accepted: false }
+            standaloneNotes.handleTextAreaKeyPress(evPanelNote)
+            if (evPanelNote.accepted) {
+                fail(181, "standalone TaskNotesArea must not intercept Ctrl+Backspace by default"); return
+            }
+            console.log("[QACLR] panelNotesDefault=1")
+
+            // 8. Real Qt6 QKeyEvent dispatch through PanelWindow -> TextField / TextArea / card
+            var evSim = null
+            try {
+                evSim = Qt.createQmlObject('import QtTest 1.15; TestCase { when: false; width: 1; height: 1 }', quickAdd.cardItem)
+            } catch (_qtTestMissing) {
+                evSim = null
+            }
+            if (evSim) {
+                quickAdd.open("{}")
+
+                // Real Ctrl+Backspace in title TextField
+                seedFullDraft()
+                quickAdd.titleInput.forceActiveFocus()
+                quickAdd.titleInput.cursorPosition = quickAdd.titleInput.text.length
+                evSim.keyClick(Qt.Key_Backspace, Qt.ControlModifier)
+                if (!assertDraftCleared("realkey-title-ctrl-bs")) return
+
+                // Real Ctrl+Backspace in notes inner TextArea (must NOT be eaten as word-delete!)
+                seedFullDraft()
+                quickAdd.notesArea.forceActiveFocus()
+                quickAdd.notesArea.textArea.cursorPosition = quickAdd.notesArea.textArea.text.length
+                evSim.keyClick(Qt.Key_Backspace, Qt.ControlModifier)
+                if (!assertDraftCleared("realkey-notes-ctrl-bs")) return
+
+                // Real Ctrl+Delete in notes inner TextArea (note-only draft)
+                quickAdd.showNote = true
+                quickAdd.notesArea.textArea.text = "note words here"
+                quickAdd.draftDescription = "note words here"
+                quickAdd.notesArea.forceActiveFocus()
+                quickAdd.notesArea.textArea.cursorPosition = 0
+                evSim.keyClick(Qt.Key_Delete, Qt.ControlModifier)
+                if (!assertDraftCleared("realkey-notes-ctrl-del")) return
+
+                // Real Ctrl+Delete in card normal mode
+                seedFullDraft()
+                quickAdd.focusSection = "options"
+                quickAdd.applySectionFocus()
+                evSim.keyClick(Qt.Key_Delete, Qt.ControlModifier)
+                if (!assertDraftCleared("realkey-card-ctrl-del")) return
+
+                // Real Ctrl+Backspace in Edit Mode must perform native word-delete, NOT clearDraft()
+                quickAdd.draftTitle = "Preserved add draft"
+                quickAdd.open(JSON.stringify({ mode: "edit", taskId: 42 }))
+                quickAdd.titleInput.text = "alpha beta"
+                quickAdd.titleInput.forceActiveFocus()
+                quickAdd.titleInput.cursorPosition = quickAdd.titleInput.text.length
+                evSim.keyClick(Qt.Key_Backspace, Qt.ControlModifier)
+                if (quickAdd.titleInput.text !== "alpha " || quickAdd.draftTitle !== "Preserved add draft") {
+                    fail(185, "Real Edit Mode title Ctrl+Backspace did not perform native word-delete: title=" + JSON.stringify(quickAdd.titleInput.text) + " draft=" + JSON.stringify(quickAdd.draftTitle)); return
+                }
+                quickAdd.notesArea.textArea.text = "one two"
+                quickAdd.notesArea.forceActiveFocus()
+                quickAdd.notesArea.textArea.cursorPosition = quickAdd.notesArea.textArea.text.length
+                evSim.keyClick(Qt.Key_Backspace, Qt.ControlModifier)
+                if (quickAdd.notesArea.textArea.text !== "one " || quickAdd.draftTitle !== "Preserved add draft") {
+                    fail(186, "Real Edit Mode notes Ctrl+Backspace did not perform native word-delete: note=" + JSON.stringify(quickAdd.notesArea.textArea.text)); return
+                }
+                quickAdd.dismiss()
+                console.log("[QACLR] realKeyDispatch=1")
+            }
+
+            console.log("[QACLR] done=1")
+            Qt.exit(0)
+        }
+    }
+}
+`;
+    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
+
+    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
+      encoding: "utf8",
+      timeout: 20000,
+      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
+    });
+    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+
+    assert.equal(qsResult.status, 0, "QuickAdd draft-clear harness exited non-zero (" + qsResult.status + "):\n" + output);
+    assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
+    assert.ok(/\[QACLR\] title=1/.test(output), "title Ctrl+Backspace/Delete check failed:\n" + output);
+    assert.ok(/\[QACLR\] notes=1/.test(output), "notes inner TextArea Ctrl+Backspace/Delete check failed:\n" + output);
+    assert.ok(/\[QACLR\] normal=1/.test(output), "card normal-mode Ctrl+Backspace/Delete check failed:\n" + output);
+    assert.ok(/\[QACLR\] optionOnly=1/.test(output), "option/error-only clear check failed:\n" + output);
+    assert.ok(/\[QACLR\] submodalGuard=1/.test(output), "sub-modal guard check failed:\n" + output);
+    assert.ok(/\[QACLR\] editGuard=1/.test(output), "Edit Mode guard check failed:\n" + output);
+    assert.ok(/\[QACLR\] panelNotesDefault=1/.test(output), "standalone TaskNotesArea default check failed:\n" + output);
+    assert.ok(/\[QACLR\] realKeyDispatch=1/.test(output), "real Qt6 QKeyEvent dispatch check did not pass:\n" + output);
+    assert.ok(/\[QACLR\] done=1/.test(output), "QuickAdd draft-clear harness did not finish:\n" + output);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
