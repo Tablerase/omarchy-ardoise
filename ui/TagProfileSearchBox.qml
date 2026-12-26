@@ -22,6 +22,7 @@ Rectangle {
   signal closed()
 
   readonly property var matches: {
+    if (!root.visible) return []
     var list = []
     if (mode === "profile") {
       list = (typeof TodoStore !== "undefined" && typeof TodoStore.searchProfiles === "function")
@@ -34,6 +35,14 @@ Rectangle {
     }
     return list || []
   }
+
+  readonly property var profilePendingCounts: (root.visible && root.mode === "profile" && typeof TodoStore !== "undefined" && typeof TodoStore.getPendingCountsByProfile === "function")
+    ? TodoStore.getPendingCountsByProfile(root.store)
+    : ({})
+
+  readonly property var tagCounts: (root.visible && root.mode === "tag" && typeof TodoStore !== "undefined" && typeof TodoStore.getTagCounts === "function")
+    ? TodoStore.getTagCounts(root.store)
+    : ({})
 
   readonly property string cleanQuery: {
     var q = root.searchQuery ? String(root.searchQuery).replace(/^#+/, "").trim() : ""
@@ -359,16 +368,10 @@ Rectangle {
               anchors.verticalCenter: parent.verticalCenter
               text: {
                 if (root.mode === "profile") {
-                  var pCount = TodoStore.getPendingCount(root.store, matchRow.modelData)
+                  var pCount = (root.profilePendingCounts && root.profilePendingCounts[matchRow.modelData]) ? root.profilePendingCounts[matchRow.modelData] : 0
                   return pCount > 0 ? (pCount + (pCount === 1 ? " task" : " tasks")) : ""
                 } else {
-                  var tCount = 0
-                  if (root.store && Array.isArray(root.store.todos)) {
-                    for (var i = 0; i < root.store.todos.length; i++) {
-                      var t = root.store.todos[i]
-                      if (Array.isArray(t.tags) && t.tags.indexOf(matchRow.modelData) !== -1) tCount++
-                    }
-                  }
+                  var tCount = (root.tagCounts && root.tagCounts[matchRow.modelData]) ? root.tagCounts[matchRow.modelData] : 0
                   return tCount > 0 ? (tCount + (tCount === 1 ? " used" : " used")) : ""
                 }
               }

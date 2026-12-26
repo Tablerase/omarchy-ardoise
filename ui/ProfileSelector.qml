@@ -67,11 +67,27 @@ Item {
     }
   }
 
+  property int _pendingVisibleIdx: -1
+
+  function _flushEnsureVisible() {
+    if (root._pendingVisibleIdx >= 0) {
+      var idx = root._pendingVisibleIdx
+      root._pendingVisibleIdx = -1
+      root.ensureVisible(idx)
+    }
+  }
+
+  function scheduleEnsureVisible(idx) {
+    if (idx < 0) return
+    root._pendingVisibleIdx = idx
+    Qt.callLater(root._flushEnsureVisible)
+  }
+
   onSelectedProfileChanged: {
     if (!root.wrap && profiles && profiles.length > 0) {
       var idx = profiles.indexOf(selectedProfile)
       if (idx !== -1) {
-        Qt.callLater(function() { ensureVisible(idx) })
+        root.scheduleEnsureVisible(idx)
       }
     }
   }
@@ -82,7 +98,7 @@ Item {
         ? root.focusedIndex
         : (root.profiles ? root.profiles.indexOf(root.selectedProfile) : -1)
       if (targetIdx >= 0) {
-        Qt.callLater(function() { ensureVisible(targetIdx) })
+        root.scheduleEnsureVisible(targetIdx)
       }
     }
   }
@@ -194,7 +210,7 @@ Item {
           ? root.focusedIndex
           : (root.profiles ? root.profiles.indexOf(root.selectedProfile) : -1)
         if (targetIdx >= 0) {
-          Qt.callLater(function() { root.ensureVisible(targetIdx) })
+          root.scheduleEnsureVisible(targetIdx)
         }
       }
     }
@@ -204,7 +220,7 @@ Item {
           ? root.focusedIndex
           : (root.profiles ? root.profiles.indexOf(root.selectedProfile) : -1)
         if (targetIdx >= 0) {
-          Qt.callLater(function() { root.ensureVisible(targetIdx) })
+          root.scheduleEnsureVisible(targetIdx)
         }
       }
     }
@@ -241,7 +257,7 @@ Item {
               ? root.focusedIndex
               : (root.profiles ? root.profiles.indexOf(root.selectedProfile) : -1)
             if (targetIdx >= 0) {
-              Qt.callLater(function() { root.ensureVisible(targetIdx) })
+              root.scheduleEnsureVisible(targetIdx)
             }
           }
         }

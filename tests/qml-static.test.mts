@@ -420,8 +420,8 @@ test("UI Ergonomics & Shortcuts Integrity: Action buttons focus, help Backspace 
 
   // 4c. Synchronized Row Expansion & Fluid Motion
   assert.ok(
-    panelContent.includes("enabled: delegateRoot.isSlidingOut || delegateRoot.isHiddenByFold"),
-    "delegateRoot Behavior on implicitHeight must be disabled during expand/collapse to prevent double-animation lag"
+    panelContent.includes("enabled: !root._suppressRowTransitions && (delegateRoot.isSlidingOut || delegateRoot.isHiddenByFold)"),
+    "delegateRoot Behavior on implicitHeight must be disabled during expand/collapse and tab switches to prevent double-animation lag"
   );
   assert.ok(
     panelContent.includes("id: itemRowHeightAnim") &&
@@ -2358,6 +2358,68 @@ test("QuickAdd Context MRU Wiring: passes archiveStore and avoids fast-typing ra
   assert.ok(
     quickAdd.includes("if (!hasExplicit && !root.profileManuallySelected)"),
     "QuickAdd context detection must not be blocked by fast typing before detectContextProc finishes"
+  );
+});
+
+test("Panel Tab-Switch Performance Contracts: delegate pooling, lazy drawers/editors/tooltips, and stable visibleProfiles", () => {
+  const panelContent = fs.readFileSync(path.join(repoDir, "PanelContent.qml"), "utf8");
+  const tagSearchBox = fs.readFileSync(path.join(repoDir, "ui", "TagProfileSearchBox.qml"), "utf8");
+  const chipQml = fs.readFileSync(path.join(repoDir, "ui", "Chip.qml"), "utf8");
+  const taskCheckQml = fs.readFileSync(path.join(repoDir, "ui", "TaskCheck.qml"), "utf8");
+
+  // 1. Pooled task delegates & pooled tag chips (no Repeater destruction on tab switch)
+  assert.ok(
+    panelContent.includes('id: "__ardoise_empty__"\n') || panelContent.includes('id: "__ardoise_empty__",'),
+    "PanelContent must use a unique non-colliding _emptyTask sentinel ID (never -1)"
+  );
+  assert.ok(
+    panelContent.includes("property int taskSlotCount: 0") &&
+      panelContent.includes("model: root.taskSlotCount") &&
+      panelContent.includes("property int tagSlotCount: 0") &&
+      panelContent.includes("model: itemRow.tagSlotCount"),
+    "PanelContent must pool both task row slots and collapsed tag chip slots across tab switches"
+  );
+  assert.ok(
+    panelContent.includes("property bool _suppressRowTransitions: false") &&
+      panelContent.includes("animateTransitions: !root._suppressRowTransitions"),
+    "PanelContent must suppress row height/check/strikethrough transitions during instant tab-switch slot swaps"
+  );
+
+  // 2. Lazy-loaded expanded drawers, inline title editor, and inline search boxes
+  assert.ok(
+    panelContent.includes("id: expandedDetailsLoader") &&
+      panelContent.includes("id: titleEditorLoader") &&
+      panelContent.includes("id: profSearchBoxLoader") &&
+      panelContent.includes("id: tagSearchBoxLoader"),
+    "PanelContent must lazy-load expandedDetailsCol, titleEditor, profSearchBox, and tagSearchBox via Loader"
+  );
+
+  // 3. Stable visibleProfiles & single-pass profilePendingCounts (no tab bar rebuild on filter switch)
+  assert.ok(
+    panelContent.includes("function syncVisibleProfiles()") &&
+      panelContent.includes("TodoStore.getPendingCountsByProfile(root.store)") &&
+      panelContent.includes("readonly property var allSortedProfiles: TodoStore.getSortedProfiles(root.store, false, \"\")"),
+    "PanelContent must stabilize visibleProfiles and share allSortedProfiles + profilePendingCounts across pills and drawers"
+  );
+
+  // 4. TagProfileSearchBox must skip work when hidden and use O(1) cached counts
+  assert.ok(
+    tagSearchBox.includes("if (!root.visible) return []") &&
+      tagSearchBox.includes("TodoStore.getTagCounts(root.store)") &&
+      tagSearchBox.includes("TodoStore.getPendingCountsByProfile(root.store)"),
+    "TagProfileSearchBox must return empty matches when hidden and use O(1) count maps"
+  );
+
+  // 5. Chip lazy-loads PanelToolTip and removeBtn; TaskCheck supports animateTransitions gating
+  assert.ok(
+    chipQml.includes("id: chipTooltipLoader") &&
+      chipQml.includes("id: removeBtnLoader"),
+    "Chip must lazy-load PanelToolTip on hover and removeBtn only when removable"
+  );
+  assert.ok(
+    taskCheckQml.includes("property bool animateTransitions: true") &&
+      taskCheckQml.includes("if (root.checked && root.animateTransitions)"),
+    "TaskCheck must support animateTransitions gating to prevent spurious pop animations on pooled tab switches"
   );
 });
 

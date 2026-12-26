@@ -26,6 +26,7 @@ const {
   removeProfile,
   clearCompleted,
   getPendingCount,
+  getPendingCountsByProfile,
   getFilteredTodos,
   compareTasks,
   getSortedProfiles,
@@ -3597,6 +3598,54 @@ test("per-chip urgency isolation: getDueDateState, getReminderChipState, isTaskD
   assert.ok(multiTip.includes("2 reminders:"), `Expected count header, got: ${multiTip}`);
   assert.ok(multiTip.includes("(Fired)"));
   assert.ok(multiTip.includes("(Scheduled)"));
+});
+
+test("getPendingCountsByProfile: aggregates pending counts in a single pass and excludes completed tasks", () => {
+  assert.deepEqual(getPendingCountsByProfile(null), {});
+  assert.deepEqual(getPendingCountsByProfile({ version: 1, activeProfile: "personal", profiles: [], todos: [] }), {});
+
+  const store = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "ardoise"],
+    todos: [
+      { id: 1, title: "A", profile: "ardoise", done: false },
+      { id: 2, title: "B", profile: "ardoise", done: false },
+      { id: 3, title: "C", profile: "ardoise", done: true },
+      { id: 4, title: "D", profile: "work", done: false },
+      { id: 5, title: "E", profile: "perso", done: false },
+      { id: 6, title: "F", profile: "personal", done: true }
+    ]
+  };
+  assert.deepEqual(getPendingCountsByProfile(store), {
+    ardoise: 2,
+    work: 1,
+    personal: 1
+  });
+});
+
+test("getReadableSecondary: memoizes identical palettes and updates when theme colors change", () => {
+  const darkBg = { r: 0.08, g: 0.08, b: 0.1, a: 1.0 };
+  const darkMuted = { r: 0.25, g: 0.25, b: 0.28, a: 1.0 };
+  const darkFg = { r: 0.92, g: 0.92, b: 0.95, a: 1.0 };
+
+  const first = TodoStore.getReadableSecondary(darkBg, darkMuted, darkFg);
+  const second = TodoStore.getReadableSecondary(darkBg, darkMuted, darkFg);
+  assert.equal(first, second);
+  assert.ok(TodoStore.getContrastRatio(first, darkBg) >= 3.15);
+
+  // Changing theme palette (light background) must never return stale dark-theme color
+  const lightBg = { r: 0.95, g: 0.96, b: 0.98, a: 1.0 };
+  const lightMuted = { r: 0.72, g: 0.74, b: 0.78, a: 1.0 };
+  const lightFg = { r: 0.1, g: 0.12, b: 0.16, a: 1.0 };
+
+  const lightRes = TodoStore.getReadableSecondary(lightBg, lightMuted, lightFg);
+  assert.notEqual(lightRes, first);
+  assert.ok(TodoStore.getContrastRatio(lightRes, lightBg) >= 3.15);
+
+  // Distinct targetContrast parameter must not collide in cache
+  const strictRes = TodoStore.getReadableSecondary(darkBg, darkMuted, darkFg, 5.5);
+  assert.ok(TodoStore.getContrastRatio(strictRes, darkBg) >= 5.5);
 });
 
 

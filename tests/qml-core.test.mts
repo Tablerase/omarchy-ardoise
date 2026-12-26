@@ -556,3 +556,142 @@ ShellRoot {
     fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Quickshell Core (no compositor): tab switching reuses pooled delegates, stabilizes visibleProfiles, and lazy-loads drawers", (t) => {
+  const env = requireShellEnv(t);
+  if (!env) return;
+
+  const sandbox = createSandbox(env.commonsDir, env.uiDir);
+  try {
+    const now = Date.now();
+    const todos = [];
+    for (let i = 0; i < 6; i++) {
+      todos.push({
+        id: 3000 + i,
+        title: "Ardoise task " + i,
+        description: i === 0 ? "Drawer note body" : "",
+        done: i >= 4,
+        profile: "ardoise",
+        tags: ["ui", "perf"],
+        createdAt: now - i * 1000,
+        updatedAt: now - i * 1000
+      });
+    }
+    todos.push({
+      id: 3100,
+      title: "Work task",
+      description: "",
+      done: false,
+      profile: "work",
+      tags: ["ops"],
+      createdAt: now - 500,
+      updatedAt: now - 500
+    });
+    fs.writeFileSync(
+      path.join(sandbox.dataDir, "todos.json"),
+      JSON.stringify({
+        version: 1,
+        activeProfile: "personal",
+        profiles: ["personal", "work", "ardoise", "portfolio"],
+        todos
+      }),
+      "utf8"
+    );
+    fs.writeFileSync(
+      path.join(sandbox.dataDir, "todos-archive.json"),
+      JSON.stringify({ version: 1, archived: [] }),
+      "utf8"
+    );
+
+    const harnessQml = `
+import QtQuick
+import Quickshell
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    Plugin.BarWidget { id: barWidget }
+    Plugin.PanelContent { id: panelContent; barWidget: barWidget; width: 420 }
+
+    function walk(item, out) {
+        if (!item) return out
+        out.push(item)
+        var kids = item.children
+        if (kids) {
+            for (var i = 0; i < kids.length; i++) walk(kids[i], out)
+        }
+        return out
+    }
+
+    function countNotesAreas() {
+        var all = walk(panelContent, [])
+        var count = 0
+        for (var i = 0; i < all.length; i++) {
+            if (all[i] && all[i].editorActiveFocus !== undefined) count++
+        }
+        return count
+    }
+
+    Timer {
+        interval: 800
+        running: true
+        repeat: false
+        onTriggered: {
+            var initialProfsRef = panelContent.visibleProfiles
+            var initialNotes = countNotesAreas()
+            var slotsInitial = panelContent.taskSlotCount
+
+            // Warm tag slot pools on first pass, then measure exact steady-state stability
+            panelContent.currentFilter = "ardoise"
+            panelContent.currentFilter = "all"
+            var itemsSteady = walk(panelContent, []).length
+
+            panelContent.currentFilter = "ardoise"
+            var ardoiseCount = panelContent.filteredTodos.length
+            var sameProfsAfterArdoise = (panelContent.visibleProfiles === initialProfsRef)
+
+            panelContent.currentFilter = "work"
+            var workCount = panelContent.filteredTodos.length
+
+            panelContent.currentFilter = "personal"
+            var personalCount = panelContent.filteredTodos.length
+
+            panelContent.currentFilter = "all"
+            var allCount = panelContent.filteredTodos.length
+            var itemsAfterRoundtrip = walk(panelContent, []).length
+            var slotsAfterRoundtrip = panelContent.taskSlotCount
+            var sameProfsAfterRoundtrip = (panelContent.visibleProfiles === initialProfsRef)
+
+            // Expand one task after switching tabs and verify drawer lazy-loads synchronously
+            panelContent.expandedTaskId = 3000
+            var notesWhileExpanded = countNotesAreas()
+
+            console.log("[TEST] initialNotes=" + initialNotes)
+            console.log("[TEST] counts=" + ardoiseCount + "/" + workCount + "/" + personalCount + "/" + allCount)
+            console.log("[TEST] slots=" + slotsInitial + "/" + slotsAfterRoundtrip)
+            console.log("[TEST] itemsStable=" + (itemsSteady === itemsAfterRoundtrip ? 1 : 0) + ":" + itemsSteady + "/" + itemsAfterRoundtrip)
+            console.log("[TEST] profsStable=" + (sameProfsAfterArdoise && sameProfsAfterRoundtrip ? 1 : 0))
+            console.log("[TEST] notesWhileExpanded=" + notesWhileExpanded)
+            console.log("[TEST] done=1")
+            Qt.exit(0)
+        }
+    }
+}
+`;
+    const output = runHarness(env.quickshellPath, sandbox, harnessQml);
+
+    assert.equal(pick(output, "done"), "1", "tab-switch pooling harness did not complete:\n" + output);
+    assert.equal(pick(output, "initialNotes"), "0", "collapsed task rows must NOT instantiate TaskNotesArea eagerly:\n" + output);
+    assert.equal(pick(output, "counts"), "6/1/0/7", "filteredTodos must reflect each tab accurately:\n" + output);
+    assert.equal(pick(output, "slots"), "7/7", "taskSlotCount must reuse pooled delegates without shrinking/rebuilding on tab switch:\n" + output);
+    assert.ok(
+      (pick(output, "itemsStable") || "").startsWith("1:"),
+      "scene graph item count must stay identical across a full tab roundtrip (zero delegate churn), got: " + pick(output, "itemsStable")
+    );
+    assert.equal(pick(output, "profsStable"), "1", "visibleProfiles must keep reference stability across tab switches so profile pills do not rebuild:\n" + output);
+    assert.equal(pick(output, "notesWhileExpanded"), "1", "expanding a task after tab switches must synchronously lazy-load exactly 1 TaskNotesArea:\n" + output);
+  } finally {
+    fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+  }
+});

@@ -156,8 +156,8 @@ Rectangle {
     visible: root.text.length > 0
     anchors.left: iconLabel.visible ? iconLabel.right : parent.left
     anchors.leftMargin: iconLabel.visible ? Style.space(3) : Style.space(6)
-    anchors.right: removeBtn.visible ? removeBtn.left : parent.right
-    anchors.rightMargin: removeBtn.visible ? Style.space(3) : Style.space(6)
+    anchors.right: removeBtnLoader.visible ? removeBtnLoader.left : parent.right
+    anchors.rightMargin: removeBtnLoader.visible ? Style.space(3) : Style.space(6)
     anchors.verticalCenter: parent.verticalCenter
     verticalAlignment: Text.AlignVCenter
     text: root.text
@@ -170,41 +170,49 @@ Rectangle {
     elide: Text.ElideRight
   }
 
-  // Optional Remove action button
-  Item {
-    id: removeBtn
+  // Optional Remove action button (lazy-loaded only when removable)
+  Loader {
+    id: removeBtnLoader
+    active: root.removable
     visible: root.removable
     anchors.right: parent.right
     anchors.rightMargin: Style.space(4)
     anchors.verticalCenter: parent.verticalCenter
-    width: Style.space(14)
-    height: Style.space(14)
+    width: root.removable ? Style.space(14) : 0
+    height: root.removable ? Style.space(14) : 0
+    sourceComponent: Component {
+      Item {
+        id: removeBtn
+        readonly property bool isHovered: removeHover.hovered
+        anchors.fill: parent
 
-    Text {
-      anchors.centerIn: parent
-      text: "󰅖"
-      color: removeHover.hovered ? Color.urgent : root.secondaryText
-      font.family: root.fontFamily
-      font.pixelSize: Style.space(9)
-    }
+        Text {
+          anchors.centerIn: parent
+          text: "󰅖"
+          color: removeHover.hovered ? Color.urgent : root.secondaryText
+          font.family: root.fontFamily
+          font.pixelSize: Style.space(9)
+        }
 
-    MouseArea {
-      id: removeMouse
-      anchors.fill: parent
-      hoverEnabled: true
-      cursorShape: Qt.PointingHandCursor
-      onClicked: root.removed()
-    }
+        MouseArea {
+          id: removeMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.removed()
+        }
 
-    HoverHandler {
-      id: removeHover
+        HoverHandler {
+          id: removeHover
+        }
+      }
     }
   }
 
   MouseArea {
     id: chipMouse
     anchors.left: parent.left
-    anchors.right: removeBtn.visible ? removeBtn.left : parent.right
+    anchors.right: removeBtnLoader.visible ? removeBtnLoader.left : parent.right
     anchors.top: parent.top
     anchors.bottom: parent.bottom
     hoverEnabled: true
@@ -216,9 +224,22 @@ Rectangle {
     id: chipHover
   }
 
-  PanelToolTip {
-    visible: (chipHover.hovered || (removeHover && removeHover.hovered)) && (root.tooltipText.length > 0 || textLabel.truncated)
-    text: root.tooltipText.length > 0 ? root.tooltipText : root.text
-    fontFamily: root.fontFamily
+  readonly property bool _wantsTooltip: (chipHover.hovered || Boolean(removeBtnLoader.item && removeBtnLoader.item.isHovered)) && (root.tooltipText.length > 0 || textLabel.truncated)
+
+  Loader {
+    id: chipTooltipLoader
+    anchors.fill: parent
+    active: root._wantsTooltip
+    sourceComponent: Component {
+      PanelToolTip {
+        parent: root
+        visible: false
+        text: root.tooltipText.length > 0 ? root.tooltipText : root.text
+        fontFamily: root.fontFamily
+        Component.onCompleted: {
+          visible = Qt.binding(function() { return root._wantsTooltip })
+        }
+      }
+    }
   }
 }
