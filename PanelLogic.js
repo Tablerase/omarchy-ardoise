@@ -177,6 +177,20 @@ var ARCHIVE_MENU_ITEMS = [
 ];
 
 /**
+ * Contextual menu actions offered on a deleted task (Trash or Git history).
+ * Git-history-only entries omit permanent delete because commits are immutable.
+ * @type {Array<{id: string, icon: string, label: string, shortcut: string, desc: string, hold: boolean}>}
+ */
+var DELETED_MENU_ITEMS = [
+  { id: "restore", icon: "󰅍", label: "Restore to active list", shortcut: "r", desc: "Recover task with notes, tags, due date & reminders", hold: false },
+  { id: "copy_llm", icon: "󰆏", label: "Copy for LLM", shortcut: "y", desc: "Compact markdown for an AI agent", hold: false },
+  { id: "copy_title", icon: "󰆏", label: "Copy title", shortcut: "t", desc: "", hold: false },
+  { id: "copy_notes", icon: "󰆏", label: "Copy notes", shortcut: "n", desc: "", hold: false },
+  { id: "open_file", icon: "󰏫", label: "Open todos-archive.json", shortcut: "e", desc: "In the editor", hold: false },
+  { id: "delete_permanent", icon: "󰅙", label: "Delete permanently", shortcut: "hold x", desc: "Remove from Trash (recoverable via git history)", hold: true }
+];
+
+/**
  * Returns the contextual menu items that apply to an archived task.
  * @param {any} task
  * @returns {Array<{id: string, icon: string, label: string, shortcut: string, desc: string, hold: boolean}>}
@@ -187,6 +201,35 @@ function getArchiveMenuItems(task) {
   for (var i = 0; i < ARCHIVE_MENU_ITEMS.length; i++) {
     var item = ARCHIVE_MENU_ITEMS[i];
     if (item.id === "copy_notes" && !(task && String(task.description || "").trim())) continue;
+    items.push(item);
+  }
+  return items;
+}
+
+/**
+ * Returns the contextual menu items that apply to a deleted task (Trash or Git).
+ * @param {any} task
+ * @returns {Array<{id: string, icon: string, label: string, shortcut: string, desc: string, hold: boolean}>}
+ */
+function getDeletedMenuItems(task) {
+  var isGitOnly = Boolean(task && task.deletedSource === "git");
+  /** @type {Array<{id: string, icon: string, label: string, shortcut: string, desc: string, hold: boolean}>} */
+  var items = [];
+  for (var i = 0; i < DELETED_MENU_ITEMS.length; i++) {
+    var item = DELETED_MENU_ITEMS[i];
+    if (item.id === "copy_notes" && !(task && String(task.description || "").trim())) continue;
+    if (isGitOnly && (item.id === "delete_permanent" || item.id === "open_file")) continue;
+    if (isGitOnly && item.id === "restore") {
+      items.push({
+        id: "restore",
+        icon: "󰊢",
+        label: "Recover from git history",
+        shortcut: "r",
+        desc: "Restore task snapshot back into active list",
+        hold: false
+      });
+      continue;
+    }
     items.push(item);
   }
   return items;
@@ -361,7 +404,7 @@ function getKeybindingsList(detectedPanelShortcut, detectedQuickAddShortcut, act
     { key: fmt("open_editor", "e"), desc: "Edit selected task in modal (or open todos.json)", category: "Actions & Storage" },
     { key: fmt("git_undo", "u"), desc: "Open Git Snapshots & Undo modal", category: "Actions & Storage" },
     { key: fmt("clear_completed", "c"), desc: "Archive and clear completed tasks in current profile (hold 800ms)", category: "Actions & Storage" },
-    { key: fmt("open_archive", "d"), desc: "Open Archive browser (restore completed tasks)", category: "Actions & Storage" },
+    { key: fmt("open_archive", "d"), desc: "Open Archive & Trash browser (completed & deleted tasks)", category: "Actions & Storage" },
     { key: fmt("focus_input", "i / a"), desc: "Focus new task input field", category: "Input & Create" },
     { key: searchDisplay, desc: "Search tasks, notes & profiles", category: "Navigation" },
     { key: fmt("quick_add", "A"), desc: "Open Quick Add modal", category: "Input & Create" },
@@ -1475,6 +1518,7 @@ if (typeof module !== "undefined" && module.exports) {
     taskMenuActionForKey: taskMenuActionForKey,
     ARCHIVE_MENU_ITEMS: ARCHIVE_MENU_ITEMS,
     getArchiveMenuItems: getArchiveMenuItems,
+    getDeletedMenuItems: getDeletedMenuItems,
     archiveMenuActionForKey: archiveMenuActionForKey,
     normalizeKey: normalizeKey,
     resolveBindings: resolveBindings

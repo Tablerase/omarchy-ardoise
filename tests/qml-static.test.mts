@@ -1363,8 +1363,8 @@ test("Task Context Menu & Archive Browser: contracts for components, IPC, and la
     "ArchiveModal must defensively guard purgeHold access against uninitialized or missing references"
   );
   assert.ok(
-    readme.includes("`unarchive`") && readme.includes("`purgeArchived`") && (readme.includes("**38 shell commands**") || readme.includes("**31 shell commands**")),
-    "README must document the archive commands and the updated command count"
+    readme.includes("`unarchive`") && readme.includes("`purgeArchived`") && readme.includes("`restoreDeleted`") && readme.includes("`purgeDeleted`") && readme.includes("**48 shell commands**"),
+    "README must document the archive and trash commands and the updated command count"
   );
   assert.ok(
     design.includes("ui/ContextActionMenu.qml") &&
@@ -1595,7 +1595,8 @@ test("Security & Privacy Baseline: Git commit shell safety and notification argv
   assert.ok(
     barWidget.includes('var verb = (task && task.done) ? "Reopen " : "Complete "') &&
       barWidget.includes('saveStore(TodoStore.toggleTodo(root.store, id), verb + prof + "task")') &&
-      barWidget.includes('saveStore(TodoStore.removeTodo(root.store, id), "Delete " + prof + "task")'),
+      barWidget.includes('TodoStore.softDeleteTodo(root.store, root.getArchiveText(), id)') &&
+      barWidget.includes('saveStore(result.updatedStore, "Delete " + prof + "task")'),
     "BarWidget task mutations must use semantic verbs and profile tags without leaking titles"
   );
 
@@ -2422,6 +2423,81 @@ test("Panel Tab-Switch Performance Contracts: delegate pooling, lazy drawers/edi
     "TaskCheck must support animateTransitions gating to prevent spurious pop animations on pooled tab switches"
   );
 });
+
+test("Soft-Delete Trash, Archive Tabs & Git Deleted-History Contracts", () => {
+  const barWidget = fs.readFileSync(path.join(repoDir, "BarWidget.qml"), "utf8");
+  const archiveModal = fs.readFileSync(path.join(repoDir, "ui", "ArchiveModal.qml"), "utf8");
+  const gitModal = fs.readFileSync(path.join(repoDir, "ui", "GitModal.qml"), "utf8");
+  const todoStore = fs.readFileSync(path.join(repoDir, "TodoStore.js"), "utf8");
+  const gitSync = fs.readFileSync(path.join(repoDir, "GitSync.js"), "utf8");
+  const design = fs.readFileSync(path.join(repoDir, "DESIGN.md"), "utf8");
+
+  // 1. Crash-safe soft-delete writes archiveFile BEFORE removing from todos.json
+  const removeIdx = barWidget.indexOf("function removeTodo(id)");
+  const removeEnd = barWidget.indexOf("function updateTodo(", removeIdx);
+  const removeBody = barWidget.slice(removeIdx, removeEnd);
+  assert.ok(
+    removeBody.includes("TodoStore.softDeleteTodo") &&
+      removeBody.indexOf("archiveFile.setText(archiveJson)") !== -1 &&
+      removeBody.indexOf("archiveFile.setText(archiveJson)") < removeBody.indexOf("saveStore(result.updatedStore"),
+    "BarWidget.removeTodo must soft-delete by writing todos-archive.json BEFORE removing the task from todos.json"
+  );
+
+  // 2. Durable Trash restore & purge + Git history scan without query text in argv
+  assert.ok(
+    barWidget.includes("function restoreDeletedTask(id)") &&
+      barWidget.includes("function purgeDeletedTask(id)") &&
+      barWidget.includes("function _deletedHasId(id, cb)") &&
+      barWidget.includes("id: gitDeletedScanProc") &&
+      barWidget.includes("git cat-file --batch") &&
+      barWidget.includes("GitSync.extractDeletedTasksFromBatch"),
+    "BarWidget must wire durable Trash restore/purge and privacy-safe git cat-file --batch deleted-task scanning"
+  );
+
+  // 3. Multi-device sync passes mergedArch to mergeStores to prevent deletion resurrection
+  assert.ok(
+    barWidget.includes("var mergedStore = TodoStore.mergeStores(root.store, remoteTodos, mergedArch)") &&
+      barWidget.includes("TodoStore.filterMissingTasks(root.store, { todos: candidateTasks }, root.getArchiveText())"),
+    "BarWidget must guard sync against deletion resurrection and guard gitRecover against resurrecting archived completed tasks"
+  );
+
+  // 4. ArchiveModal two-tab virtualization (Completed + Deleted) without Repeater
+  assert.ok(
+    archiveModal.includes("property int activeTab: 0") &&
+      archiveModal.includes("id: completedTab") &&
+      archiveModal.includes("id: deletedTab") &&
+      archiveModal.includes("id: deletedList") &&
+      archiveModal.includes("model: root.filteredDeleted") &&
+      archiveModal.includes("TodoStore.getDeletedTasks(raw)") &&
+      archiveModal.includes("TodoStore.filterDeletedTasks(root.allDeletedTasks, root.searchQuery)") &&
+      archiveModal.includes("barWidget.restoreDeletedTask(task.id)") &&
+      archiveModal.includes("barWidget.purgeDeletedTask(task.id)") &&
+      archiveModal.includes("Logic.getDeletedMenuItems(task)") &&
+      !archiveModal.includes("Repeater {"),
+    "ArchiveModal must implement Completed & Deleted tabs via virtualized ListViews with zero Repeaters"
+  );
+
+  // 5. GitModal content search & Archived vs Recoverable distinction
+  assert.ok(
+    gitModal.includes("root.barWidget.gitDeletedTasks") &&
+      gitModal.includes("id: archivedBadge") &&
+      gitModal.includes("isArchivedInStore"),
+    "GitModal must integrate gitDeletedTasks into snapshot search and badge archived tasks separately from recoverable deleted tasks"
+  );
+
+  // 6. Core pure helpers & DESIGN.md sync
+  assert.ok(
+    todoStore.includes("function softDeleteTodo(") &&
+      todoStore.includes("function restoreDeleted(") &&
+      todoStore.includes("function purgeDeleted(") &&
+      gitSync.includes("function extractDeletedTasksFromBatch(") &&
+      design.includes("restoreDeleted") &&
+      design.includes("searchDeleted") &&
+      design.includes("purgeDeleted"),
+    "TodoStore, GitSync, and DESIGN.md must expose and document the full deleted-task recovery contract"
+  );
+});
+
 
 
 

@@ -1427,7 +1427,7 @@ Item {
           HoverHandler { id: archiveBtnHover }
           Ui.ShortcutToolTip {
             visible: archiveBtnHover.hovered
-            description: "Open Archive browser (restore completed tasks)"
+            description: "Open Archive & Trash (restore completed or deleted tasks)"
             shortcut: "d"
             fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
           }

@@ -63,6 +63,13 @@ const {
   getLocaleDateOrder,
   getMonthName,
   normalizeArchive,
+  normalizeDeletedTask,
+  softDeleteTodo,
+  getDeletedCount,
+  getDeletedTasks,
+  filterDeletedTasks,
+  restoreDeleted,
+  purgeDeleted,
   archiveCompleted,
   getArchivedCount,
   getArchivedTasks,
@@ -3646,6 +3653,242 @@ test("getReadableSecondary: memoizes identical palettes and updates when theme c
   // Distinct targetContrast parameter must not collide in cache
   const strictRes = TodoStore.getReadableSecondary(darkBg, darkMuted, darkFg, 5.5);
   assert.ok(TodoStore.getContrastRatio(strictRes, darkBg) >= 5.5);
+});
+
+test("softDeleteTodo, getDeletedTasks & filterDeletedTasks: lossless soft-delete with zero-touch archive migration", () => {
+  let store = defaultStore();
+  store = addTodo(
+    store,
+    "#ardoise/plugin #backup Check deleted task recovery",
+    "Should preserve notes, dueDate, reminders, tags & location",
+    "ardoise",
+    "2026-12-30T10:00:00.000Z",
+    { repo: "Tablerase/omarchy-ardoise", subpath: null, localPath: "~/Work/ardoise" },
+    ["backup", "recovery"],
+    "2026-12-31T23:59:00.000Z"
+  );
+  const task = store.todos[0];
+  // Pre-upgrade archive JSON has no `deleted` key at all
+  const legacyArchiveRaw = JSON.stringify({ version: 1, archived: [{ id: 1, title: "Old done", completedAt: 100 }] });
+
+  const delRes = softDeleteTodo(store, legacyArchiveRaw, task.id);
+  assert.ok(delRes.deleted, "softDeleteTodo must return deleted entry");
+  assert.equal(delRes.updatedStore.todos.length, 0, "task must be removed from active store");
+  assert.equal(delRes.updatedArchive.archived.length, 1, "completed archive must remain untouched");
+  assert.equal(delRes.updatedArchive.deleted!.length, 1);
+  assert.equal(delRes.deleted!.id, task.id);
+  assert.equal(delRes.deleted!.description, "Should preserve notes, dueDate, reminders, tags & location");
+  assert.equal(delRes.deleted!.dueDate, "2026-12-31T23:59:00.000Z");
+  assert.equal(delRes.deleted!.reminders!.length, 1);
+  assert.deepEqual(delRes.deleted!.tags, ["backup", "recovery"]);
+  assert.equal(delRes.deleted!.location!.repo, "Tablerase/omarchy-ardoise");
+  assert.ok(typeof delRes.deleted!.deletedAt === "number" && delRes.deleted!.deletedAt > 0);
+
+  // Workspace contextProfiles MRU must survive deleting the last task for that repo
+  assert.equal(
+    resolveDefaultProfile(delRes.updatedStore, { repo: "Tablerase/omarchy-ardoise" }),
+    "ardoise"
+  );
+
+  // Zero pollution: deleted tasks must NOT pollute tag autocomplete or resolveDefaultProfile
+  const trashOnlyArchive = { version: 1, archived: [], deleted: delRes.updatedArchive.deleted };
+  assert.equal(getAllTags(defaultStore(), trashOnlyArchive).includes("recovery"), false, "deleted tags must not pollute autocomplete");
+  assert.equal(
+    resolveDefaultProfile(defaultStore(), { repo: "Tablerase/omarchy-ardoise" }, trashOnlyArchive),
+    "personal",
+    "deleted tasks must not drive workspace profile resolution"
+  );
+
+  // getDeletedCount / getDeletedTasks / filterDeletedTasks (multi-token AND)
+  const rawAfter = JSON.stringify(delRes.updatedArchive);
+  assert.equal(getDeletedCount(rawAfter), 1);
+  const deletedList = getDeletedTasks(rawAfter);
+  assert.equal(deletedList.length, 1);
+  assert.equal(filterDeletedTasks(deletedList, "backup ardoise").length, 1);
+  assert.equal(filterDeletedTasks(deletedList, "omarchy-ardoise recovery").length, 1);
+  assert.equal(filterDeletedTasks(deletedList, String(task.id)).length, 1);
+  assert.equal(filterDeletedTasks(deletedList, "backup nonexistent").length, 0);
+
+  // formatTaskForLLM marks deleted tasks cleanly
+  const llmText = formatTaskForLLM(delRes.deleted!);
+  assert.ok(llmText.includes("status: deleted"), `Expected deleted status in LLM export, got: ${llmText}`);
+
+  // Unknown id is a safe no-op
+  const noop = softDeleteTodo(delRes.updatedStore, rawAfter, 999999);
+  assert.equal(noop.deleted, null);
+  assert.equal(noop.updatedArchive.deleted!.length, 1);
+});
+
+test("restoreDeleted & purgeDeleted: lossless restore, profile recovery, duplicate guard, and permanent purge", () => {
+  const deletedAt = Date.now() - 5000;
+  const trashRaw = JSON.stringify({
+    version: 1,
+    archived: [],
+    deleted: [
+      {
+        id: 501,
+        title: "Lost task",
+        description: "important notes",
+        profile: "customproj",
+        repo: "ardoise",
+        tags: ["backup"],
+        location: { repo: "Tablerase/omarchy-ardoise", localPath: "~/Work/ardoise" },
+        done: true,
+        createdAt: 1000,
+        updatedAt: 2000,
+        dueDate: "2026-12-31T23:59:00.000Z",
+        reminders: [{ id: "rem_501_0", time: "2026-12-30T09:00:00.000Z", notified: false }],
+        deletedAt
+      },
+      {
+        id: 502,
+        title: "Purge me",
+        description: "",
+        profile: "personal",
+        done: false,
+        createdAt: 1001,
+        deletedAt: deletedAt - 1000
+      }
+    ]
+  });
+
+  // Restore 501 into an empty defaultStore (without customproj profile yet)
+  const res = restoreDeleted(defaultStore(), trashRaw, 501);
+  assert.ok(res.restored, "restoreDeleted must return restored task");
+  assert.equal(res.restored!.id, 501);
+  assert.equal(res.restored!.done, false, "restored task must become active pending");
+  assert.equal(res.restored!.description, "important notes");
+  assert.equal(res.restored!.dueDate, "2026-12-31T23:59:00.000Z");
+  assert.equal(res.restored!.reminders!.length, 1);
+  assert.equal((res.restored as any).deletedAt, undefined, "deletedAt must be stripped on restore");
+  assert.ok((res.restored!.updatedAt || 0) > deletedAt, "updatedAt must exceed deletedAt so sync keeps restored task");
+  assert.ok(res.updatedStore.profiles.includes("customproj"), "missing profile must be re-added on restore");
+  assert.equal(res.updatedStore.todos.length, 1);
+  assert.equal(res.updatedArchive.deleted!.length, 1);
+  assert.equal(res.updatedArchive.deleted![0].id, 502);
+
+  // Restoring an already-active task must not duplicate it
+  const dup = restoreDeleted(res.updatedStore, trashRaw, 501);
+  assert.equal(dup.updatedStore.todos.length, 1);
+  assert.equal(dup.updatedArchive.deleted!.length, 1);
+
+  // Purge 502 permanently
+  const purged = purgeDeleted(JSON.stringify(res.updatedArchive), 502);
+  assert.ok(purged.purged);
+  assert.equal(purged.purged!.id, 502);
+  assert.equal(purged.updatedArchive.deleted!.length, 0);
+
+  // Unknown id purge is a no-op
+  const noopPurge = purgeDeleted(JSON.stringify(purged.updatedArchive), 999);
+  assert.equal(noopPurge.purged, null);
+});
+
+test("reconcileArchive: self-heals active duplicates across both archived[] and deleted[]", () => {
+  const store = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal"],
+    todos: [
+      { id: 10, title: "Active 10", done: false, profile: "personal" },
+      { id: 11, title: "Active 11", done: false, profile: "personal" }
+    ]
+  };
+  const raw = JSON.stringify({
+    version: 1,
+    archived: [
+      { id: 10, title: "Dup in archive", createdAt: 1, completedAt: 100 },
+      { id: 20, title: "Legit archive", createdAt: 2, completedAt: 200 }
+    ],
+    deleted: [
+      { id: 11, title: "Dup in trash", createdAt: 3, deletedAt: 300 },
+      { id: 21, title: "Legit trash", createdAt: 4, deletedAt: 400 }
+    ]
+  });
+
+  const res = reconcileArchive(store, raw);
+  assert.equal(res.removedCount, 2);
+  assert.deepEqual(res.updatedArchive.archived.map((t: any) => t.id), [20]);
+  assert.deepEqual(res.updatedArchive.deleted!.map((t: any) => t.id), [21]);
+});
+
+test("mergeArchives & mergeStores: merges deleted[], prevents zombie resurrection on sync, and honors newer restore", () => {
+  // Device A deleted task 1 at t=5000 and archived task 2 at t=6000; task 3 was restored on Device B at t=8000
+  const localStore = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal"],
+    todos: [
+      { id: 4, title: "Local active", done: false, profile: "personal", createdAt: 1000, updatedAt: 1000 }
+    ]
+  };
+  const remoteStore = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal"],
+    todos: [
+      { id: 1, title: "Deleted on A", done: false, profile: "personal", createdAt: 1000, updatedAt: 2000 },
+      { id: 2, title: "Archived on A", done: false, profile: "personal", createdAt: 1000, updatedAt: 2000 },
+      { id: 3, title: "Restored on B", done: false, profile: "personal", createdAt: 1000, updatedAt: 8000 }
+    ]
+  };
+
+  const localArch = {
+    version: 1,
+    archived: [{ id: 2, title: "Archived on A", createdAt: 1000, completedAt: 6000 }],
+    deleted: [
+      { id: 1, title: "Deleted on A", profile: "personal", createdAt: 1000, deletedAt: 5000 },
+      { id: 3, title: "Restored on B", profile: "personal", createdAt: 1000, deletedAt: 4000 }
+    ]
+  };
+  const remoteArch = {
+    version: 1,
+    archived: [{ id: 1, title: "Older archive entry", createdAt: 1000, completedAt: 3000 }],
+    deleted: [{ id: 9, title: "Deleted on B", profile: "personal", createdAt: 1000, deletedAt: 7000 }]
+  };
+
+  const mergedArch = mergeArchives(localArch, remoteArch);
+  // Task 1 had deletedAt 5000 >= completedAt 3000 -> stays only in deleted[], not duplicated in archived[]
+  assert.deepEqual(mergedArch.archived.map((t: any) => t.id), [2]);
+  assert.deepEqual(mergedArch.deleted!.map((t: any) => t.id), [9, 1, 3]);
+
+  const mergedStore = mergeStores(localStore, remoteStore, mergedArch);
+  const activeIds = mergedStore.todos.map((t: any) => t.id).sort((a: number, b: number) => a - b);
+  // Task 1 (deletedAt 5000 > 2000) & Task 2 (completedAt 6000 > 2000) must NOT resurrect!
+  // Task 3 (restored updatedAt 8000 > deletedAt 4000) & Task 4 stay active!
+  assert.deepEqual(activeIds, [3, 4]);
+
+  // Reconciling drops Task 3 from mergedArch.deleted cleanly
+  const reconciled = reconcileArchive(mergedStore, mergedArch);
+  assert.equal(reconciled.removedCount, 1);
+  assert.deepEqual(reconciled.updatedArchive.deleted!.map((t: any) => t.id), [9, 1]);
+});
+
+test("filterMissingTasks: excludes completed archived tasks while keeping deleted trash tasks recoverable", () => {
+  const current = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal"],
+    todos: [{ id: 1, title: "Active", done: false, profile: "personal" }]
+  };
+  const snapshot = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal"],
+    todos: [
+      { id: 1, title: "Active", done: false, profile: "personal" },
+      { id: 2, title: "Completed and archived", done: true, profile: "personal" },
+      { id: 3, title: "Deleted to trash", done: false, profile: "personal" },
+      { id: 4, title: "Hard deleted earlier", done: false, profile: "personal" }
+    ]
+  };
+  const archiveRaw = JSON.stringify({
+    version: 1,
+    archived: [{ id: 2, title: "Completed and archived", completedAt: 5000 }],
+    deleted: [{ id: 3, title: "Deleted to trash", profile: "personal", deletedAt: 6000 }]
+  });
+
+  const missing = filterMissingTasks(current, snapshot, archiveRaw);
+  assert.deepEqual(missing.map((t: any) => t.id), [3, 4]);
 });
 
 

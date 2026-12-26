@@ -144,7 +144,7 @@ Your data directory is a git repository, so every change is a snapshot.
 <details>
 <summary><img src="https://api.iconify.design/mdi:console-line.svg?color=%2358a6ff" width="14" height="14" alt="" /> <b>Scripting & AI integration</b></summary>
 
-- <img src="https://api.iconify.design/mdi:terminal.svg?color=%2358a6ff" width="13" height="13" alt="" /> **38 shell commands** over `omarchy-shell tablerase.ardoise` (see
+- <img src="https://api.iconify.design/mdi:terminal.svg?color=%2358a6ff" width="13" height="13" alt="" /> **48 shell commands** over `omarchy-shell tablerase.ardoise` (see
   [Scripting](#scripting-automation)).
 - <img src="https://api.iconify.design/mdi:file-eye-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **React to writes.** The data file is watched, so external tools, git hooks,
   and AI agents can write to it and the UI updates immediately.
@@ -158,9 +158,9 @@ Your data directory is a git repository, so every change is a snapshot.
   <img src="./screenshots/context-menu.png" alt="Ardoise Task Context Action Menu for AI and Quick Actions" width="440">
 </p>
 
-- <img src="https://api.iconify.design/mdi:archive-arrow-up-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Restore from the archive.** Press <kbd>d</kbd> to browse cleared tasks
-  (virtualized for large archives) and restore one back to the active list with
-  its original id, notes, and profile intact. Restores are write-confirmed so a
+- <img src="https://api.iconify.design/mdi:archive-arrow-up-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Restore from Archive & Trash.** Press <kbd>d</kbd> to browse both **Completed** (<kbd>1</kbd>) and **Deleted** (<kbd>2</kbd>) tasks
+  (virtualized for large histories, with live cross-tab `/` search and Git-history fallback for older deletions) and restore one back to the active list with
+  its original id, notes, tags, due date, reminders, and profile intact. Restores are write-confirmed so a
   task is never lost, and permanent delete (<kbd>x</kbd>, hold) is protected by
   the same hold-to-confirm charge as the task list.
 
@@ -378,7 +378,7 @@ omarchy-shell tablerase.ardoise searchProfiles "wor"   # -> ["work"]
 | Group | Commands |
 | :--- | :--- |
 | **Tasks** | `add`, `addDetailed`, `setDueDate`, `clearDueDate`, `addReminder`, `removeReminder`, `clearReminders`, `toggleTodo`, `update`, `remove`, `clear` |
-| **Queries** | `list`, `get`, `count`, `profiles`, `searchProfiles`, `archived`, `archiveCount`, `unarchive`, `purgeArchived`, `whatsNew`, `markReleaseSeen`, `getProfileIcons` |
+| **Queries** | `list`, `get`, `count`, `profiles`, `searchProfiles`, `archived`, `archiveCount`, `unarchive`, `purgeArchived`, `deleted`, `deletedCount`, `searchDeleted`, `restoreDeleted`, `purgeDeleted`, `whatsNew`, `markReleaseSeen`, `getProfileIcons` |
 | **Profiles** | `setProfile`, `setProfileIcon`, `getProfileIcons` |
 | **Panel** | `open`, `close`, `toggle`, `seedTutorial`, `help`, `resetReleaseHighlights` |
 | **Git** | `gitHistory`, `gitRollback`, `gitRecover`, `gitSync`, `gitSetRemote`, `gitGetRemote`, `gitSearch`, `autoSetupGitRemote`, `gitAutoSetup`, `gitSnapshotWarning`, `gitDisableSigning`, `gitRefresh` |

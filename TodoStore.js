@@ -68,6 +68,15 @@
  */
 
 /**
+ * @typedef {Task & {
+ *   deletedAt: number,
+ *   deletedSource?: string,
+ *   deletedInHash?: string,
+ *   deletedInShortHash?: string
+ * }} DeletedTask
+ */
+
+/**
  * @typedef {Object} ContextProfileEntry
  * @property {string} profile - Last selected profile name for this workspace context
  * @property {number} updatedAt - Epoch timestamp (ms) when this mapping was last used
@@ -90,6 +99,14 @@
  * @typedef {Object} ArchiveData
  * @property {number} version - Archive schema version (always 1)
  * @property {ArchivedTask[]} archived - List of archived completed tasks
+ * @property {DeletedTask[]} [deleted] - List of soft-deleted tasks (Trash)
+ */
+
+/**
+ * @typedef {Object} SoftDeleteResult
+ * @property {TodoStoreData} updatedStore
+ * @property {ArchiveData} updatedArchive
+ * @property {DeletedTask|null} deleted
  */
 
 /**
@@ -411,7 +428,7 @@ function getIpcHelp() {
     "",
     "TASKS & LIST LIFECYCLE:",
     "  list                             Return full JSON array of active tasks",
-    "  get <id>                         Get single task JSON by ID (active or archived)",
+    "  get <id>                         Get single task JSON by ID (active, archived, or deleted)",
     "  count                            Return total pending task count string",
     "  add <title>                      Add new task (supports #profile and #tags)",
     "  addDetailed <title> <notes> <r>  Add task with explicit notes and reminder (+1h, ISO)",
@@ -422,7 +439,7 @@ function getIpcHelp() {
     "  clearReminders <id>              Clear all reminders from task",
     "  toggleTodo <id>                  Toggle task completion (done)",
     "  update <id> <fieldsJson>         Update task properties (reminder, notes, profile)",
-    "  remove <id>                      Delete task by ID",
+    "  remove <id>                      Soft-delete task by ID (moves to Trash)",
     "  clear                            Archive and clear completed tasks in current filter",
     "",
     "PROFILES:",
@@ -432,11 +449,16 @@ function getIpcHelp() {
     "  setProfileIcon <p> <glyph>       Set custom Nerd Font icon for profile",
     "  getProfileIcons                  Return JSON map of custom profile icons",
     "",
-    "ARCHIVE BROWSER:",
+    "ARCHIVE & TRASH (COMPLETED & DELETED TASKS):",
     "  archived                         Return raw archive JSON string",
-    "  archiveCount                     Return count of archived tasks",
+    "  archiveCount                     Return count of archived completed tasks",
     "  unarchive <id>                   Restore archived task back to active store",
     "  purgeArchived <id>               Permanently delete task from archive",
+    "  deleted                          Return JSON array of soft-deleted tasks (Trash)",
+    "  deletedCount                     Return count of soft-deleted tasks",
+    "  searchDeleted <query>            Search soft-deleted and Git-history deleted tasks",
+    "  restoreDeleted <id>              Restore deleted task from Trash or Git history",
+    "  purgeDeleted <id>                Permanently delete task from Trash",
     "",
     "GIT BACKUPS & REMOTE SYNC:",
     "  gitHistory                       Return JSON array of commit snapshots",
@@ -641,11 +663,16 @@ function normalizeTask(raw) {
  */
 function cloneTask(raw) {
   if (!raw || typeof raw !== "object") return null
-  var task = normalizeTask(raw)
+  var task = /** @type {Task & Record<string, any>} */ (normalizeTask(raw))
   if (task) {
     delete task.diffStatus
     delete task.diffDetail
     delete task.isMissing
+    delete task.isArchived
+    delete task.deletedAt
+    delete task.deletedSource
+    delete task.deletedInHash
+    delete task.deletedInShortHash
   }
   return task
 }
@@ -4195,7 +4222,30 @@ function parseCustomDate(input, baseDate, options) {
 }
 
 /**
- * Normalizes archive data into Schema v1 format.
+ * Normalizes a soft-deleted task entry, preserving all active task fields
+ * losslessly (dueDate, reminders, notes, tags, location, subtasks, etc.) plus
+ * a `deletedAt` epoch timestamp.
+ * @param {any} raw
+ * @param {number} [nowMs]
+ * @returns {DeletedTask|null}
+ */
+function normalizeDeletedTask(raw, nowMs) {
+  if (!raw || typeof raw !== "object") return null
+  var now = nowMs || Date.now()
+  var base = /** @type {Task & Record<string, any>} */ (normalizeTask(raw))
+  if (!base || !base.title) return null
+  delete base.diffStatus
+  delete base.diffDetail
+  delete base.isMissing
+  delete base.isArchived
+  base.deletedAt = Number(raw.deletedAt) || now
+  return /** @type {DeletedTask} */ (base)
+}
+
+/**
+ * Normalizes archive data into Schema v1 format, preserving both `archived`
+ * (completed tasks) and `deleted` (soft-deleted tasks / Trash) arrays as well
+ * as any forward-compatible root keys.
  * @param {any} raw
  * @returns {ArchiveData}
  */
@@ -4205,13 +4255,13 @@ function normalizeArchive(raw) {
     try {
       data = JSON.parse(raw || "{}")
     } catch (_e) {
-      return { version: CURRENT_ARCHIVE_VERSION, archived: [] }
+      return { version: CURRENT_ARCHIVE_VERSION, archived: [], deleted: [] }
     }
   }
   if (!data || typeof data !== "object") {
-    return { version: CURRENT_ARCHIVE_VERSION, archived: [] }
+    return { version: CURRENT_ARCHIVE_VERSION, archived: [], deleted: [] }
   }
-  var rawList = Array.isArray(data) ? data : (Array.isArray(data.archived) ? data.archived : [])
+  var rawList = isList(data) ? data : (isList(data.archived) ? data.archived : [])
   /** @type {ArchivedTask[]} */
   var archived = []
   var now = Date.now()
@@ -4220,7 +4270,7 @@ function normalizeArchive(raw) {
     if (!item || typeof item !== "object") continue
     /** @type {string[]} */
     var itemTags = []
-    if (Array.isArray(item.tags)) {
+    if (isList(item.tags)) {
       for (var iti = 0; iti < item.tags.length; iti++) {
         var cleanItemTag = cleanProfileName(item.tags[iti])
         if (cleanItemTag && itemTags.indexOf(cleanItemTag) === -1) {
@@ -4247,11 +4297,241 @@ function normalizeArchive(raw) {
     }
     archived.push(normItem)
   }
-  var rawArchiveVersion = typeof data.version === "number" ? data.version : (Number(data.version) || CURRENT_ARCHIVE_VERSION)
-  return {
-    version: Math.max(CURRENT_ARCHIVE_VERSION, rawArchiveVersion),
-    archived: archived
+
+  /** @type {DeletedTask[]} */
+  var deleted = []
+  var rawDeleted = (!isList(data) && isList(data.deleted)) ? data.deleted : []
+  for (var di = 0; di < rawDeleted.length; di++) {
+    var normDel = normalizeDeletedTask(rawDeleted[di], now)
+    if (normDel) deleted.push(normDel)
   }
+
+  var rawArchiveVersion = typeof data.version === "number" ? data.version : (Number(data.version) || CURRENT_ARCHIVE_VERSION)
+  /** @type {ArchiveData & Record<string, any>} */
+  var result = {
+    version: Math.max(CURRENT_ARCHIVE_VERSION, rawArchiveVersion),
+    archived: archived,
+    deleted: deleted
+  }
+  if (!isList(data)) {
+    for (var rk in data) {
+      if (Object.prototype.hasOwnProperty.call(data, rk) && !(rk in result)) {
+        result[rk] = data[rk]
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * Soft-deletes a task by ID from the active store, moving a lossless copy
+ * (including notes, tags, location, dueDate, reminders, subtasks) with a
+ * `deletedAt` timestamp into `todos-archive.json`'s `deleted` array.
+ * @param {TodoStoreData} store
+ * @param {string|ArchiveData|null|undefined} archiveRawText
+ * @param {number|string} id
+ * @returns {SoftDeleteResult}
+ */
+function softDeleteTodo(store, archiveRawText, id) {
+  var s = cloneStore(store)
+  if (s.contextProfiles === undefined && isList(s.todos)) {
+    s.contextProfiles = seedContextProfilesFromTodos(s.todos)
+  }
+  var arc = normalizeArchive(archiveRawText)
+  var key = String(id)
+  var now = Date.now()
+
+  /** @type {Task[]} */
+  var keptTodos = []
+  /** @type {Task|null} */
+  var target = null
+  for (var i = 0; i < s.todos.length; i++) {
+    if (target === null && String(s.todos[i].id) === key) {
+      target = s.todos[i]
+    } else {
+      keptTodos.push(s.todos[i])
+    }
+  }
+
+  if (target === null) {
+    return { updatedStore: s, updatedArchive: arc, deleted: null }
+  }
+
+  s.todos = keptTodos
+  var deletedEntry = normalizeDeletedTask(Object.assign({}, target, { deletedAt: now }), now)
+  var existingDeleted = Array.isArray(arc.deleted) ? arc.deleted : []
+  /** @type {DeletedTask[]} */
+  var nextDeleted = []
+  if (deletedEntry) nextDeleted.push(deletedEntry)
+  for (var j = 0; j < existingDeleted.length; j++) {
+    if (String(existingDeleted[j].id) !== key) {
+      nextDeleted.push(existingDeleted[j])
+    }
+  }
+  arc.deleted = nextDeleted
+
+  return {
+    updatedStore: s,
+    updatedArchive: arc,
+    deleted: deletedEntry
+  }
+}
+
+/**
+ * Gets the total number of soft-deleted tasks in Trash.
+ * @param {string|ArchiveData|null|undefined} [archiveRawText]
+ * @returns {number}
+ */
+function getDeletedCount(archiveRawText) {
+  var arc = normalizeArchive(archiveRawText)
+  return Array.isArray(arc.deleted) ? arc.deleted.length : 0
+}
+
+/**
+ * Returns the normalized list of soft-deleted tasks (most recently deleted first).
+ * @param {string|ArchiveData|null|undefined} [archiveRawText]
+ * @returns {DeletedTask[]}
+ */
+function getDeletedTasks(archiveRawText) {
+  var arc = normalizeArchive(archiveRawText)
+  return Array.isArray(arc.deleted) ? arc.deleted : []
+}
+
+/**
+ * Filters deleted tasks by a free-text query with multi-token AND matching
+ * across title, notes, profile, repo, tags, location, short hash, and id.
+ * @param {DeletedTask[]} tasks
+ * @param {string} [query]
+ * @returns {DeletedTask[]}
+ */
+function filterDeletedTasks(tasks, query) {
+  if (!isList(tasks)) return []
+  if (!query || typeof query !== "string" || !query.trim()) return tasks
+
+  var tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return tasks
+
+  /** @type {DeletedTask[]} */
+  var matches = []
+  for (var i = 0; i < tasks.length; i++) {
+    var t = tasks[i]
+    if (!t || typeof t !== "object") continue
+    var locRepo = (t.location && t.location.repo) ? String(t.location.repo) : ""
+    var locPath = (t.location && t.location.localPath) ? String(t.location.localPath) : ""
+    var hay = (
+      String(t.title || "") + "\n" +
+      String(t.description || "") + "\n" +
+      String(t.profile || "") + "\n" +
+      String(t.repo || "") + "\n" +
+      (isList(t.tags) ? t.tags.join(" ") : "") + "\n" +
+      locRepo + "\n" +
+      locPath + "\n" +
+      String(t.deletedInShortHash || "") + "\n" +
+      String(t.id || "")
+    ).toLowerCase()
+    var ok = true
+    for (var ti = 0; ti < tokens.length; ti++) {
+      if (hay.indexOf(tokens[ti]) === -1) {
+        ok = false
+        break
+      }
+    }
+    if (ok) matches.push(t)
+  }
+  return matches
+}
+
+/**
+ * Restores one soft-deleted task from Trash back into the active store,
+ * preserving its original id, createdAt, notes, profile, repo, tags, location,
+ * dueDate, reminders, and subtasks. Clears completion (`done = false`) and
+ * bumps `updatedAt` so the restored task appears immediately and wins over
+ * older `deletedAt` timestamps during multi-device sync.
+ * @param {TodoStoreData} store
+ * @param {string|ArchiveData} archiveRawText
+ * @param {number|string} id
+ * @returns {{updatedStore: TodoStoreData, updatedArchive: ArchiveData, restored: (Task|null)}}
+ */
+function restoreDeleted(store, archiveRawText, id) {
+  var s = cloneStore(store)
+  var arc = normalizeArchive(archiveRawText)
+  var key = String(id)
+  var delList = Array.isArray(arc.deleted) ? arc.deleted : []
+
+  /** @type {DeletedTask|null} */
+  var entry = null
+  /** @type {DeletedTask[]} */
+  var kept = []
+  for (var i = 0; i < delList.length; i++) {
+    if (entry === null && String(delList[i].id) === key) {
+      entry = delList[i]
+    } else {
+      kept.push(delList[i])
+    }
+  }
+
+  if (entry === null) {
+    return { updatedStore: s, updatedArchive: arc, restored: null }
+  }
+
+  var entryAny = /** @type {Record<string, any>} */ (entry)
+  /** @type {Record<string, any>} */
+  var raw = {}
+  for (var k in entryAny) {
+    if (Object.prototype.hasOwnProperty.call(entryAny, k)) raw[k] = entryAny[k]
+  }
+  var now = Date.now()
+  raw.done = false
+  raw.updatedAt = Math.max(now, (Number(entry.deletedAt) || 0) + 1)
+  delete raw.deletedAt
+  delete raw.deletedSource
+  delete raw.deletedInHash
+  delete raw.deletedInShortHash
+  var task = cloneTask(raw)
+
+  var exists = false
+  for (var j = 0; j < s.todos.length; j++) {
+    if (String(s.todos[j].id) === key) {
+      exists = true
+      break
+    }
+  }
+  if (!exists && task) {
+    if (task.profile && task.profile !== "all" && s.profiles.indexOf(task.profile) === -1) {
+      s.profiles.push(task.profile)
+    }
+    s.todos.push(task)
+    s.todos.sort(compareTasks)
+  }
+
+  arc.deleted = kept
+  return { updatedStore: s, updatedArchive: arc, restored: task }
+}
+
+/**
+ * Permanently removes one task from Trash (`deleted[]`). Irreversible except
+ * through git history; used by the Deleted tab's hold-to-confirm delete.
+ * @param {string|ArchiveData} archiveRawText
+ * @param {number|string} id
+ * @returns {{updatedArchive: ArchiveData, purged: (DeletedTask|null)}}
+ */
+function purgeDeleted(archiveRawText, id) {
+  var arc = normalizeArchive(archiveRawText)
+  var key = String(id)
+  var delList = Array.isArray(arc.deleted) ? arc.deleted : []
+  /** @type {DeletedTask|null} */
+  var purged = null
+  /** @type {DeletedTask[]} */
+  var kept = []
+  for (var i = 0; i < delList.length; i++) {
+    if (purged === null && String(delList[i].id) === key) {
+      purged = delList[i]
+    } else {
+      kept.push(delList[i])
+    }
+  }
+  arc.deleted = kept
+  return { updatedArchive: arc, purged: purged }
 }
 
 /**
@@ -4409,6 +4689,9 @@ function unarchive(store, archiveRawText, id) {
     }
   }
   if (!exists && task) {
+    if (task.profile && task.profile !== "all" && s.profiles.indexOf(task.profile) === -1) {
+      s.profiles.push(task.profile)
+    }
     s.todos.push(task)
     s.todos.sort(compareTasks)
   }
@@ -4443,16 +4726,17 @@ function purgeArchived(archiveRawText, id) {
 }
 
 /**
- * Drops archive entries whose id is already active. Self-heals the duplicate a
- * crash between the two restore writes can leave behind (task in both files).
+ * Drops archive and trash entries whose id is already active. Self-heals the
+ * duplicate a crash between the two restore writes can leave behind (task in
+ * both files).
  * @param {TodoStoreData} store
- * @param {string} archiveRawText
+ * @param {string|ArchiveData} archiveRawText
  * @returns {{updatedArchive: ArchiveData, removedCount: number}}
  */
 function reconcileArchive(store, archiveRawText) {
-  var todos = (store && Array.isArray(store.todos)) ? store.todos : []
+  var todos = (store && isList(store.todos)) ? store.todos : []
   /** @type {Record<string, boolean>} */
-  var activeIds = {}
+  var activeIds = Object.create(null)
   for (var i = 0; i < todos.length; i++) {
     activeIds[String(todos[i].id)] = true
   }
@@ -4469,13 +4753,26 @@ function reconcileArchive(store, archiveRawText) {
     }
   }
   arc.archived = kept
+
+  /** @type {DeletedTask[]} */
+  var keptDeleted = []
+  var delList = Array.isArray(arc.deleted) ? arc.deleted : []
+  for (var d = 0; d < delList.length; d++) {
+    if (activeIds[String(delList[d].id)]) {
+      removedCount++
+    } else {
+      keptDeleted.push(delList[d])
+    }
+  }
+  arc.deleted = keptDeleted
+
   return { updatedArchive: arc, removedCount: removedCount }
 }
 
 /**
  * Formats a task as a compact markdown block for pasting into an LLM. Only
  * non-empty fields are emitted, to keep the token count low.
- * @param {Task} task
+ * @param {Task & { deletedAt?: number }} task
  * @returns {string}
  */
 function formatTaskForLLM(task) {
@@ -4484,7 +4781,9 @@ function formatTaskForLLM(task) {
   var lines = ["# " + capitalizeTitle(String(task.title || "").trim())]
 
   if (task.id !== undefined && task.id !== null) {
-    if (task.done) {
+    if (task.deletedAt) {
+      lines.push("<!-- ardoise:" + task.id + " | find: omarchy-shell tablerase.ardoise get " + task.id + " | status: deleted -->")
+    } else if (task.done) {
       lines.push("<!-- ardoise:" + task.id + " | find: omarchy-shell tablerase.ardoise get " + task.id + " | status: completed -->")
     } else {
       lines.push("<!-- ardoise:" + task.id + " | find: omarchy-shell tablerase.ardoise get " + task.id + " | plan & complete: omarchy-shell tablerase.ardoise toggleTodo " + task.id + " -->")
@@ -4539,11 +4838,15 @@ function formatKeybind(modmask, key) {
  * Intelligently merges two TodoStoreData objects (e.g. from local and remote git branches).
  * Matches tasks by id, taking the newer version based on updatedAt (or createdAt).
  * Unions profile lists, preserving unique profiles.
+ * When optional `mergedArchiveRaw` is provided, tasks whose `deletedAt` (in `deleted[]`)
+ * or `completedAt` (in `archived[]`) is strictly newer than the task's `updatedAt`/`createdAt`
+ * are omitted rather than resurrected as zombies across devices.
  * @param {any} localRaw
  * @param {any} remoteRaw
+ * @param {any} [mergedArchiveRaw]
  * @returns {TodoStoreData}
  */
-function mergeStores(localRaw, remoteRaw) {
+function mergeStores(localRaw, remoteRaw, mergedArchiveRaw) {
   var local = normalize(localRaw)
   var remote = normalize(remoteRaw)
 
@@ -4595,10 +4898,44 @@ function mergeStores(localRaw, remoteRaw) {
     }
   }
 
+  // Optional deletion/archive tombstone guard: prevent deleted or archived tasks
+  // from resurrecting during multi-device sync when their deletion/completion
+  // timestamp is newer than the active copy's last update.
+  /** @type {Record<string, number>|null} */
+  var tombstoneTimeById = null
+  if (mergedArchiveRaw !== undefined && mergedArchiveRaw !== null) {
+    var arcGuard = normalizeArchive(mergedArchiveRaw)
+    tombstoneTimeById = Object.create(null)
+    for (var ai = 0; ai < arcGuard.archived.length; ai++) {
+      var aItem = arcGuard.archived[ai]
+      var aKey = String(aItem.id)
+      var aTs = Number(aItem.completedAt) || 0
+      if (!tombstoneTimeById[aKey] || aTs > tombstoneTimeById[aKey]) {
+        tombstoneTimeById[aKey] = aTs
+      }
+    }
+    var delGuard = Array.isArray(arcGuard.deleted) ? arcGuard.deleted : []
+    for (var di = 0; di < delGuard.length; di++) {
+      var dItem = delGuard[di]
+      var dKey = String(dItem.id)
+      var dTs = Number(dItem.deletedAt) || 0
+      if (!tombstoneTimeById[dKey] || dTs > tombstoneTimeById[dKey]) {
+        tombstoneTimeById[dKey] = dTs
+      }
+    }
+  }
+
   /** @type {Task[]} */
   var mergedTodos = []
   for (var k in taskMap) {
-    mergedTodos.push(taskMap[k])
+    var candidate = taskMap[k]
+    if (tombstoneTimeById && tombstoneTimeById[k] !== undefined) {
+      var candTime = candidate.updatedAt || candidate.createdAt || 0
+      if (tombstoneTimeById[k] > candTime) {
+        continue
+      }
+    }
+    mergedTodos.push(candidate)
   }
   mergedTodos.sort(compareTasks)
 
@@ -4648,7 +4985,9 @@ function mergeStores(localRaw, remoteRaw) {
 }
 
 /**
- * Merges two ArchiveData objects, deduplicating by task id and ordering by completedAt desc.
+ * Merges two ArchiveData objects, deduplicating both `archived` (completed) and
+ * `deleted` (Trash) lists by task id, resolving conflicts by latest timestamp,
+ * and preventing an id from existing in both lists simultaneously.
  * @param {any} localArchiveRaw
  * @param {any} remoteArchiveRaw
  * @returns {ArchiveData}
@@ -4673,6 +5012,34 @@ function mergeArchives(localArchiveRaw, remoteArchiveRaw) {
     }
   }
 
+  /** @type {Record<string, DeletedTask>} */
+  var delMap = Object.create(null)
+  var allDeleted = (local.deleted || []).concat(remote.deleted || [])
+
+  for (var di = 0; di < allDeleted.length; di++) {
+    var dItem = allDeleted[di]
+    var dKey = String(dItem.id)
+    if (delMap[dKey]) {
+      if ((dItem.deletedAt || 0) > (delMap[dKey].deletedAt || 0)) {
+        delMap[dKey] = dItem
+      }
+    } else {
+      delMap[dKey] = dItem
+    }
+  }
+
+  // If the same task id appears in both archived and deleted, keep only the
+  // newer state so it never duplicates across both tabs.
+  for (var ck in delMap) {
+    if (archMap[ck]) {
+      if ((delMap[ck].deletedAt || 0) >= (archMap[ck].completedAt || 0)) {
+        delete archMap[ck]
+      } else {
+        delete delMap[ck]
+      }
+    }
+  }
+
   /** @type {ArchivedTask[]} */
   var mergedList = []
   for (var ak in archMap) {
@@ -4682,34 +5049,53 @@ function mergeArchives(localArchiveRaw, remoteArchiveRaw) {
     return (b.completedAt || 0) - (a.completedAt || 0)
   })
 
+  /** @type {DeletedTask[]} */
+  var mergedDeleted = []
+  for (var dk in delMap) {
+    mergedDeleted.push(delMap[dk])
+  }
+  mergedDeleted.sort(function(a, b) {
+    return (b.deletedAt || 0) - (a.deletedAt || 0)
+  })
+
   var maxArchiveVersion = Math.max(local.version || 1, remote.version || 1, CURRENT_ARCHIVE_VERSION)
   return {
     version: maxArchiveVersion,
-    archived: mergedList
+    archived: mergedList,
+    deleted: mergedDeleted
   }
 }
 
 /**
  * Extracts tasks from a snapshot store that are missing from currentStore.
- * Useful for selective recovery of deleted tasks.
+ * When optional `archiveRaw` is provided, completed tasks already present in
+ * `archive.archived` are excluded so snapshot recovery never resurrects
+ * intentionally completed & archived tasks as active pending items.
  * @param {any} currentRaw
  * @param {any} snapshotRaw
+ * @param {any} [archiveRaw]
  * @returns {Task[]}
  */
-function filterMissingTasks(currentRaw, snapshotRaw) {
+function filterMissingTasks(currentRaw, snapshotRaw, archiveRaw) {
   var current = normalize(currentRaw)
   var snapshot = normalize(snapshotRaw)
 
-  var currentIds = Object.create(null)
+  var excludedIds = Object.create(null)
   for (var i = 0; i < current.todos.length; i++) {
-    currentIds[String(current.todos[i].id)] = true
+    excludedIds[String(current.todos[i].id)] = true
+  }
+  if (archiveRaw !== undefined && archiveRaw !== null) {
+    var arc = normalizeArchive(archiveRaw)
+    for (var ai = 0; ai < arc.archived.length; ai++) {
+      excludedIds[String(arc.archived[ai].id)] = true
+    }
   }
 
   /** @type {Task[]} */
   var missing = []
   for (var j = 0; j < snapshot.todos.length; j++) {
     var task = snapshot.todos[j]
-    if (!currentIds[String(task.id)]) {
+    if (!excludedIds[String(task.id)]) {
       missing.push(task)
     }
   }
@@ -4951,6 +5337,13 @@ if (typeof module !== "undefined" && module.exports) {
     getLocaleDateOrder,
     getMonthName,
     normalizeArchive,
+    normalizeDeletedTask,
+    softDeleteTodo,
+    getDeletedCount,
+    getDeletedTasks,
+    filterDeletedTasks,
+    restoreDeleted,
+    purgeDeleted,
     archiveCompleted,
     getArchivedCount,
     getArchivedTasks,

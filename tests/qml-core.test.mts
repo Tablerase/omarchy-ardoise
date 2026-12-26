@@ -695,3 +695,133 @@ ShellRoot {
     fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
   }
 });
+
+test("Quickshell Core (no compositor): soft-delete moves task to ArchiveModal Deleted tab, cross-tab search auto-switches, and restore recovers losslessly", (t) => {
+  const env = requireShellEnv(t);
+  if (!env) return;
+
+  const sandbox = createSandbox(env.commonsDir, env.uiDir);
+  try {
+    seedStore(sandbox.dataDir, [
+      {
+        id: 4001,
+        title: "Keep active task",
+        description: "",
+        profile: "personal",
+        done: false
+      },
+      {
+        id: 4002,
+        title: "Recoverable backup task",
+        description: "Preserved notes on soft-delete",
+        profile: "ardoise",
+        tags: ["backup"],
+        dueDate: "2026-12-31T23:59:00.000Z",
+        done: false
+      }
+    ]);
+    fs.writeFileSync(
+      path.join(sandbox.dataDir, "todos-archive.json"),
+      JSON.stringify({
+        version: 1,
+        archived: [
+          {
+            id: 4000,
+            title: "Completed history task",
+            description: "done earlier",
+            profile: "work",
+            tags: [],
+            createdAt: 1000,
+            completedAt: 2000
+          }
+        ],
+        deleted: []
+      }, null, 2),
+      "utf8"
+    );
+
+    const harnessQml = `
+import QtQuick
+import Quickshell
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    Plugin.BarWidget { id: barWidget }
+    Plugin.PanelContent { id: panelContent; barWidget: barWidget; width: 420; height: 500 }
+
+    Timer {
+        interval: 900
+        running: true
+        repeat: false
+        onTriggered: {
+            // 1. Soft-delete task 4002
+            barWidget.removeTodo(4002)
+            var activeAfterDelete = barWidget.todos.length
+
+            // 2. Open ArchiveModal (starts on Tab 0: Completed)
+            panelContent.openArchiveModal()
+            var modal = panelContent.archiveModal
+            modal.refresh()
+            var countsOnOpen = modal.archivedTasks.length + "/" + modal.deletedTasks.length
+
+            // 3. Search for the deleted task while still on Completed tab (0)
+            modal.searchActive = true
+            modal.searchQuery = "backup recoverable"
+            var preSwitch = modal.activeTab + ":" + modal.filteredArchived.length + "/" + modal.filteredDeleted.length
+
+            // 4. Press Enter (handleSearchAccepted) -> auto-switches to Deleted tab (1)
+            modal.handleSearchAccepted()
+            var postSwitch = modal.activeTab + ":" + (modal.selectedTask ? modal.selectedTask.id : "none")
+
+            // 5. Restore the deleted task
+            modal.restoreSelected()
+            var trashAfterRestore = modal.deletedTasks.length
+
+            console.log("[TEST] activeAfterDelete=" + activeAfterDelete)
+            console.log("[TEST] countsOnOpen=" + countsOnOpen)
+            console.log("[TEST] preSwitch=" + preSwitch)
+            console.log("[TEST] postSwitch=" + postSwitch)
+            console.log("[TEST] trashAfterRestore=" + trashAfterRestore)
+            verifyRestoreTimer.start()
+        }
+    }
+
+    Timer {
+        id: verifyRestoreTimer
+        interval: 600
+        running: false
+        repeat: false
+        onTriggered: {
+            var restored = null
+            for (var i = 0; i < barWidget.todos.length; i++) {
+                if (String(barWidget.todos[i].id) === "4002") restored = barWidget.todos[i]
+            }
+            console.log("[TEST] restoredFound=" + (restored ? 1 : 0))
+            console.log("[TEST] restoredMeta=" + (restored ? (String(restored.description || "").split(" ").join("_") + "|" + restored.dueDate + "|" + restored.profile) : "none"))
+            console.log("[TEST] done=1")
+            Qt.exit(0)
+        }
+    }
+}
+`;
+    const output = runHarness(env.quickshellPath, sandbox, harnessQml);
+
+    assert.equal(pick(output, "done"), "1", "soft-delete/restore harness did not complete:\n" + output);
+    assert.equal(pick(output, "activeAfterDelete"), "1", "soft-delete must remove task from active store:\n" + output);
+    assert.equal(pick(output, "countsOnOpen"), "1/1", "ArchiveModal must show 1 archived and 1 deleted task:\n" + output);
+    assert.equal(pick(output, "preSwitch"), "0:0/1", "cross-tab search must report 0 archived hits and 1 deleted hit:\n" + output);
+    assert.equal(pick(output, "postSwitch"), "1:4002", "handleSearchAccepted must auto-switch to Deleted tab selecting 4002:\n" + output);
+    assert.equal(pick(output, "trashAfterRestore"), "0", "restoreSelected must splice restored task out of deletedTasks:\n" + output);
+    assert.equal(pick(output, "restoredFound"), "1", "restored task 4002 must land back in active barWidget.todos:\n" + output);
+    assert.equal(
+      pick(output, "restoredMeta"),
+      "Preserved_notes_on_soft-delete|2026-12-31T23:59:00.000Z|ardoise",
+      "restored task must preserve notes, dueDate, and profile losslessly:\n" + output
+    );
+    assert.ok(!output.includes("Binding loop"), "ArchiveModal two-tab mount must have zero binding loops:\n" + output);
+  } finally {
+    fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+  }
+});

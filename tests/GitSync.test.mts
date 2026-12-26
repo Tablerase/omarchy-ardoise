@@ -21,7 +21,10 @@ const {
   filterSnapshots,
   diagnoseGitSyncError,
   diagnoseSnapshotError,
-  computeSnapshotDiff
+  computeSnapshotDiff,
+  sliceUtf8Bytes,
+  parseGitCatFileBatch,
+  extractDeletedTasksFromBatch
 } = GitSync;
 
 test("extractDeviceName: extracts device bracket tag or falls back to author", () => {
@@ -789,6 +792,159 @@ test("snapshot rollback & task recovery: restores past state or recovers deleted
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
 });
+
+test("computeSnapshotDiff: marks archived completed tasks as isArchived (not isMissing) while keeping deleted tasks recoverable", () => {
+  const parentTasks = [
+    { id: 1, title: "Still active", done: false, profile: "personal" },
+    { id: 2, title: "Cleared to archive", done: true, profile: "personal" },
+    { id: 3, title: "Actually deleted", done: false, profile: "personal" }
+  ];
+  const snapshotTasks = [
+    { id: 1, title: "Still active", done: false, profile: "personal" }
+  ];
+  const liveTasks = [
+    { id: 1, title: "Still active", done: false, profile: "personal" }
+  ];
+  const archivedTasks = [
+    { id: 2, title: "Cleared to archive", completedAt: 5000 }
+  ];
+
+  const diff = computeSnapshotDiff(snapshotTasks, parentTasks, liveTasks, archivedTasks);
+  const archivedEntry = diff.tasks.find((t: any) => t.id === 2);
+  const deletedEntry = diff.tasks.find((t: any) => t.id === 3);
+
+  assert.ok(archivedEntry);
+  assert.equal(archivedEntry.isArchived, true);
+  assert.equal(archivedEntry.isMissing, false);
+  assert.equal(archivedEntry.diffDetail, "archived");
+
+  assert.ok(deletedEntry);
+  assert.equal(deletedEntry.isArchived, false);
+  assert.equal(deletedEntry.isMissing, true);
+  assert.equal(deletedEntry.diffDetail, "deleted");
+});
+
+test("filterSnapshots: matches snapshots by historically deleted task content when deletedTasks is supplied", () => {
+  const deletedTasks = [
+    {
+      id: 901,
+      title: "Fix herdr workspace detection",
+      description: "nvim inside herdr",
+      profile: "ardoise",
+      tags: ["backup"],
+      deletedInHash: "ddeeff6677889900",
+      deletedInShortHash: "ddeeff6"
+    }
+  ];
+
+  // Querying by deleted task content matches snapshot ddeeff6 even though commit message doesn't mention it
+  const matches = filterSnapshots(FIXTURE_SNAPSHOTS, "herdr backup", deletedTasks);
+  assert.equal(matches.length, 1);
+  assert.equal(matches[0].shortHash, "ddeeff6");
+
+  // Multi-token mismatch returns 0
+  assert.equal(filterSnapshots(FIXTURE_SNAPSHOTS, "herdr nonexistent", deletedTasks).length, 0);
+});
+
+test("extractDeletedTasksFromBatch: end-to-end git cat-file --batch handles Nerd Font UTF-8, debounce-masked deletes, and excludes live/archived/trash", () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-git-deleted-scan-"));
+  try {
+    spawnSync("git", ["init", "-b", "main", tmpRoot]);
+    spawnSync("git", ["-C", tmpRoot, "config", "user.name", "TestUser"]);
+    spawnSync("git", ["-C", tmpRoot, "config", "user.email", "test@example.com"]);
+    spawnSync("git", ["-C", tmpRoot, "config", "commit.gpgsign", "false"]);
+
+    // Commit 1: 4 tasks, including 4-byte UTF-8 Nerd Font icon, accents, emoji, and literal marker string in notes!
+    const store1 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "ardoise"],
+      todos: [
+        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 },
+        { id: 20, title: "󰅙 Deleted Unicode task é 🚀", description: "Contains literal ===ARDOISE_BLOBS=== marker", profile: "ardoise", tags: ["backup"], done: false, createdAt: 1001 },
+        { id: 30, title: "Completed & archived task", description: "", profile: "work", done: true, createdAt: 1002 },
+        { id: 40, title: "Already in local trash", description: "", profile: "personal", done: false, createdAt: 1003 }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store1, null, 2), "utf8");
+    spawnSync("git", ["-C", tmpRoot, "add", "todos.json"]);
+    spawnSync("git", ["-C", tmpRoot, "commit", "-m", "[omarchy] Initial tasks"]);
+
+    // Commit 2: Delete 20, archive 30, trash 40 — with generic debounced commit message ("Update tasks")!
+    const store2 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "ardoise"],
+      todos: [
+        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 },
+        { id: 50, title: "Second deleted later", description: "notes for 50", profile: "ardoise", done: false, createdAt: 1004 }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store2, null, 2), "utf8");
+    spawnSync("git", ["-C", tmpRoot, "add", "todos.json"]);
+    spawnSync("git", ["-C", tmpRoot, "commit", "-m", "[omarchy] Update tasks"]);
+    const hash2 = spawnSync("git", ["-C", tmpRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+
+    // Commit 3: Delete 50
+    const store3 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal", "ardoise"],
+      todos: [
+        { id: 10, title: "Active task stays", description: "", profile: "personal", done: false, createdAt: 1000 }
+      ]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store3, null, 2), "utf8");
+    spawnSync("git", ["-C", tmpRoot, "add", "todos.json"]);
+    spawnSync("git", ["-C", tmpRoot, "commit", "-m", "[omarchy] Delete #ardoise task"]);
+    const hash3 = spawnSync("git", ["-C", tmpRoot, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+
+    // Execute the exact batch scan pipeline used by BarWidget.gitDeletedScanProc
+    const scanCmd =
+      'cd "$1" && ' +
+      'git rev-list -n 120 --format="%H|%at|%s" HEAD -- todos.json | grep -v "^commit "; ' +
+      'printf "===ARDOISE_BLOBS===\\n"; ' +
+      'git rev-list -n 120 HEAD -- todos.json | while IFS= read -r h; do [ -n "$h" ] && printf "%s:todos.json\\n" "$h"; done | git cat-file --batch';
+    const scanRes = spawnSync("bash", ["-c", scanCmd, "_", tmpRoot], { encoding: "utf8" });
+    assert.equal(scanRes.status, 0);
+
+    const archived = [{ id: 30, title: "Completed & archived task", completedAt: 5000 }];
+    const trashed = [{ id: 40, title: "Already in local trash", deletedAt: 6000 }];
+
+    const extracted = extractDeletedTasksFromBatch(scanRes.stdout, store3.todos, archived, trashed);
+    // Only id 50 and id 20 should appear (10 is active, 30 is archived, 40 is already in trash)
+    assert.deepEqual(extracted.map((t: any) => t.id).sort((a: number, b: number) => a - b), [20, 50]);
+
+    const t20 = extracted.find((t: any) => t.id === 20);
+    assert.equal(t20.title, "󰅙 Deleted Unicode task é 🚀");
+    assert.equal(t20.description, "Contains literal ===ARDOISE_BLOBS=== marker");
+    assert.equal(t20.deletedSource, "git");
+    assert.equal(t20.deletedInHash, hash2);
+    assert.equal(t20.deletedInShortHash, hash2.slice(0, 7));
+
+    const t50 = extracted.find((t: any) => t.id === 50);
+    assert.equal(t50.deletedInHash, hash3);
+    assert.equal(t50.deletedSource, "git");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("sliceUtf8Bytes & parseGitCatFileBatch: handles missing entries and multi-byte characters accurately", () => {
+  const sample = "é🚀󰅙abc";
+  const sliced = sliceUtf8Bytes(sample, 0, 2 + 4 + 4); // é (2) + 🚀 (4) + 󰅙 (4)
+  assert.equal(sliced.text, "é🚀󰅙");
+  assert.equal(sample.slice(sliced.nextIdx), "abc");
+
+  const blob1 = '{"todos":[{"id":1,"title":"󰅙 ok"}]}';
+  const byteLen = Buffer.byteLength(blob1, "utf8");
+  const rawBatch = `abc1234 blob ${byteLen}\n${blob1}\ndef5678:todos.json missing\n`;
+  const parsed = parseGitCatFileBatch(rawBatch);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0], blob1);
+  assert.equal(parsed[1], null);
+});
+
 
 
 
