@@ -2328,6 +2328,11 @@ test("Footer Consistency & Instant In-Panel Copy Feedback Contracts", () => {
     "ArchiveModal header closeBtn must use PanelActionButton with standard 󰅖 glyph"
   );
   assert.ok(
+    !archiveModal.includes("1/2 tabs") &&
+      archiveModal.includes('text: "K options  •  Enter restore  •  x hold delete  •  / filter"'),
+    "ArchiveModal footer hint must omit ambiguous '1/2 tabs' (tabs already display 1/2 KeyBadges)"
+  );
+  assert.ok(
     gitModal.includes("id: tab0FooterSep") &&
       gitModal.includes("id: syncFooterColumn") &&
       gitModal.includes('iconText: "󰜉"') &&
@@ -2542,6 +2547,109 @@ test("QuickAdd Title Error Focus & Hover Distinction Contract", () => {
     design.includes("Border.flat(Color.accent, 1)") &&
       design.includes("Util.alpha(errorColor, 0.5)"),
     "DESIGN.md must stay synced with QuickAdd taskInput's 4-state error focus/hover styling"
+  );
+});
+
+test("QuickAdd Ctrl+Backspace & Ctrl+Delete Draft Clear Contract", () => {
+  const quickAdd = fs.readFileSync(path.join(repoDir, "QuickAdd.qml"), "utf8");
+  const notesArea = fs.readFileSync(path.join(repoDir, "TaskNotesArea.qml"), "utf8");
+  const design = fs.readFileSync(path.join(repoDir, "DESIGN.md"), "utf8");
+
+  // 1. TaskNotesArea must intercept Ctrl+Backspace/Ctrl+Delete directly on its inner TextArea
+  //    with Keys.priority: Keys.BeforeItem behind opt-in interceptClearShortcut so Panel notes keep word-delete
+  assert.ok(
+    notesArea.includes("property bool interceptClearShortcut: false") &&
+      notesArea.includes("signal clearShortcutPressed()"),
+    "TaskNotesArea.qml must declare opt-in interceptClearShortcut (default false) and clearShortcutPressed() signal"
+  );
+  const taIdx = notesArea.indexOf("id: textArea");
+  assert.ok(taIdx !== -1, "TaskNotesArea.qml must define inner TextArea id: textArea");
+  const taBlock = notesArea.slice(taIdx);
+  assert.ok(
+    notesArea.includes("function handleTextAreaKeyPress(event)") &&
+      notesArea.includes("root.interceptClearShortcut") &&
+      notesArea.includes("Qt.Key_Backspace") &&
+      notesArea.includes("Qt.Key_Delete") &&
+      notesArea.includes("Qt.ControlModifier") &&
+      notesArea.includes("root.clearShortcutPressed()") &&
+      taBlock.includes("Keys.priority: Keys.BeforeItem") &&
+      taBlock.includes("root.handleTextAreaKeyPress(event)"),
+    "TaskNotesArea.qml must handle Ctrl+Backspace/Ctrl+Delete directly inside textArea with Keys.BeforeItem"
+  );
+
+  // 2. QuickAdd must define shared clear-draft shortcut logic & guards (edit mode, sub-modals, full draft state)
+  assert.ok(
+    quickAdd.includes("readonly property bool hasSubModalOpen:") &&
+      quickAdd.includes("readonly property bool canClearDraft:") &&
+      quickAdd.includes("function isClearDraftShortcut(event)") &&
+      quickAdd.includes("function handleClearDraftShortcut(event)") &&
+      quickAdd.includes("function handleTitleKeyPress(event)") &&
+      quickAdd.includes("function handleCardKeyPress(event)"),
+    "QuickAdd.qml must define hasSubModalOpen, canClearDraft, isClearDraftShortcut, handleClearDraftShortcut, handleTitleKeyPress, and handleCardKeyPress"
+  );
+  assert.ok(
+    quickAdd.includes("if (root.isEditMode || root.hasSubModalOpen) return false"),
+    "QuickAdd handleClearDraftShortcut must guard against Edit Mode and open sub-modals/search boxes"
+  );
+
+  // 3. QuickAdd must wire handleClearDraftShortcut in handleCardKeyPress BEFORE Escape and section Delete handlers
+  const cardFnStart = quickAdd.indexOf("function handleCardKeyPress(event)");
+  const cardEscIdx = quickAdd.indexOf("if (event.key === Qt.Key_Escape)", cardFnStart);
+  const cardClearIdx = quickAdd.indexOf("if (root.handleClearDraftShortcut(event))", cardFnStart);
+  const cardItemStart = quickAdd.indexOf("id: card");
+  const cardItemEnd = quickAdd.indexOf("MouseArea {", cardItemStart);
+  const cardItemBlock = quickAdd.slice(cardItemStart, cardItemEnd);
+  assert.ok(
+    cardFnStart !== -1 && cardClearIdx !== -1 && cardClearIdx < cardEscIdx &&
+      cardItemBlock.includes("root.handleCardKeyPress(event)"),
+    "QuickAdd card.Keys.onPressed must delegate to handleCardKeyPress which checks handleClearDraftShortcut before Escape and section Delete handlers"
+  );
+
+  // 4. QuickAdd taskInput must intercept Ctrl+Backspace/Ctrl+Delete with Keys.BeforeItem
+  const taskInputIdx = quickAdd.indexOf("id: taskInput");
+  const taskInputEnd = quickAdd.indexOf("onActiveFocusChanged:", taskInputIdx);
+  const taskInputBlock = quickAdd.slice(taskInputIdx, taskInputEnd);
+  assert.ok(
+    taskInputBlock.includes("Keys.priority: Keys.BeforeItem") &&
+      taskInputBlock.includes("root.handleTitleKeyPress(event)"),
+    "QuickAdd taskInput must use Keys.BeforeItem and delegate Ctrl+Backspace/Ctrl+Delete to handleTitleKeyPress"
+  );
+
+  // 5. QuickAdd descNotesArea must use opt-in interceptClearShortcut/onClearShortcutPressed (no dead outer Keys.onPressed)
+  const notesIdx = quickAdd.indexOf("id: descNotesArea");
+  const notesEnd = quickAdd.indexOf("id: quickAddDueDateRow", notesIdx);
+  const notesBlock = quickAdd.slice(notesIdx, notesEnd);
+  assert.ok(
+    notesBlock.includes("interceptClearShortcut: !root.isEditMode && !root.hasSubModalOpen") &&
+      notesBlock.includes("onClearShortcutPressed:"),
+    "QuickAdd descNotesArea must wire interceptClearShortcut and onClearShortcutPressed"
+  );
+  assert.ok(
+    !notesBlock.includes("Keys.onPressed:"),
+    "QuickAdd descNotesArea must not attach a dead outer Keys.onPressed handler on the ScrollView wrapper"
+  );
+
+  // 6. Draft banner must stay hidden in Edit Mode and clearDraft() must reset tags, indices, and notes focus
+  assert.ok(
+    quickAdd.includes("visible: !root.isEditMode && root.hasDraft"),
+    "QuickAdd Draft restored banner must be hidden during Edit Mode"
+  );
+  const clearStart = quickAdd.indexOf("function clearDraft()");
+  const clearEnd = quickAdd.indexOf("function open(payloadJson)", clearStart);
+  const clearBlock = quickAdd.slice(clearStart, clearEnd);
+  assert.ok(
+    clearBlock.includes("editTags = []") &&
+      clearBlock.includes("tagChipIndex = -1") &&
+      clearBlock.includes("showTagSearchBox = false") &&
+      clearBlock.includes("descNotesArea.releaseFocus()"),
+    "QuickAdd clearDraft() must reset editTags, tagChipIndex, showTagSearchBox, and release notes focus before hiding"
+  );
+
+  // 7. DESIGN.md must stay synced with Ctrl+Backspace / Ctrl+Delete draft discard behavior
+  assert.ok(
+    design.includes("Ctrl + Backspace` / `Ctrl + Delete") &&
+      design.includes("TaskNotesArea.interceptClearShortcut"),
+    "DESIGN.md must document Ctrl+Backspace/Ctrl+Delete draft discard across title, notes, and normal mode"
   );
 });
 

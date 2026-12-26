@@ -22,6 +22,7 @@ ScrollView {
   property int minHeight: Style.space(56)
   property int maxHeight: Style.space(130)
   property bool isNavFocused: false
+  property bool interceptClearShortcut: false
 
   readonly property bool editorActiveFocus: textArea.activeFocus
   readonly property alias textArea: textArea
@@ -30,6 +31,7 @@ ScrollView {
   signal submitted()
   signal escapePressed()
   signal tabPressed(int direction)
+  signal clearShortcutPressed()
 
   function forceActiveFocus() {
     textArea.forceActiveFocus()
@@ -49,6 +51,18 @@ ScrollView {
       root.text = textArea.text
       root.saved(textArea.text)
     }
+  }
+
+  function handleTextAreaKeyPress(event) {
+    if (root.interceptClearShortcut
+        && (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete)
+        && (event.modifiers & Qt.ControlModifier)
+        && !(event.modifiers & (Qt.AltModifier | Qt.MetaModifier))) {
+      event.accepted = true
+      root.clearShortcutPressed()
+      return true
+    }
+    return false
   }
 
   onTextChanged: {
@@ -122,6 +136,12 @@ ScrollView {
       } else {
         insert(cursorPosition, "\n")
       }
+    }
+
+    Keys.priority: Keys.BeforeItem
+
+    Keys.onPressed: function(event) {
+      root.handleTextAreaKeyPress(event)
     }
 
     Keys.onReturnPressed: function(event) {
