@@ -17,11 +17,15 @@ Item {
 
   onBarWidgetChanged: {
     if (barWidget && barWidget.store) {
+      var changed = (root.store !== barWidget.store)
       root.store = barWidget.store
       if (TodoStore.hasNewRelease(root.store)) {
         root.dismissedReleaseBanner = false
       }
-      root.syncFilteredTodos()
+      if (!changed) {
+        root.syncVisibleProfiles()
+        root.syncFilteredTodos()
+      }
     }
   }
 
@@ -29,18 +33,24 @@ Item {
     target: root.barWidget
     function onStoreChanged() {
       if (root.barWidget && root.barWidget.store) {
+        var changed = (root.store !== root.barWidget.store)
         root.store = root.barWidget.store
         if (TodoStore.hasNewRelease(root.store)) {
           root.dismissedReleaseBanner = false
         }
-        root.syncFilteredTodos()
+        if (!changed) {
+          root.syncVisibleProfiles()
+          root.syncFilteredTodos()
+        }
       }
     }
   }
   readonly property var todos: store ? (store.todos || []) : []
   readonly property int pendingCount: TodoStore.getPendingCount(store, "all")
   readonly property var profiles: store ? (store.profiles || ["personal", "work"]) : ["personal", "work"]
-  readonly property var visibleProfiles: TodoStore.getSortedProfiles(root.store, true, root.currentFilter)
+  property var visibleProfiles: []
+  readonly property var allSortedProfiles: TodoStore.getSortedProfiles(root.store, false, "")
+  readonly property var profilePendingCounts: TodoStore.getPendingCountsByProfile(root.store)
   property alias gitModal: gitModal
   property alias archiveModal: archiveModal
   property alias taskMenu: taskMenu
@@ -596,7 +606,42 @@ Item {
     }
   }
 
+  readonly property var _emptyTask: ({
+    id: "__ardoise_empty__",
+    title: "",
+    description: "",
+    profile: "",
+    repo: null,
+    tags: [],
+    location: null,
+    done: false,
+    createdAt: 0,
+    updatedAt: 0,
+    dueDate: null,
+    reminders: [],
+    reminder: null,
+    notified: false
+  })
   property var filteredTodos: []
+  property int taskSlotCount: 0
+  property int _filteredEpoch: 0
+  property bool _inFilterSwitch: false
+  property bool _suppressRowTransitions: false
+
+  function syncVisibleProfiles() {
+    var next = TodoStore.getSortedProfiles(root.store, true, root.currentFilter)
+    if (root.visibleProfiles && root.visibleProfiles.length === next.length) {
+      var same = true
+      for (var i = 0; i < next.length; i++) {
+        if (root.visibleProfiles[i] !== next[i]) {
+          same = false
+          break
+        }
+      }
+      if (same) return
+    }
+    root.visibleProfiles = next
+  }
 
   function checkExpandedSubSectionValidity(list) {
     if (root.expandedTaskId && root.expandedSubSection === "codebase") {
@@ -615,53 +660,82 @@ Item {
     }
   }
 
-  function syncFilteredTodos() {
+  function syncFilteredTodos(suppressTransitions) {
     var next = TodoStore.getFilteredTodos(root.store, root.currentFilter, "all", "all", root.searchQuery)
-    if (!root.filteredTodos || root.filteredTodos.length !== next.length) {
-      root.filteredTodos = next
-      root.checkExpandedSubSectionValidity(next)
-      return
-    }
-    for (var i = 0; i < next.length; i++) {
-      if (root.filteredTodos[i].id !== next[i].id || root.filteredTodos[i].done !== next[i].done) {
-        root.filteredTodos = next
-        root.checkExpandedSubSectionValidity(next)
-        return
-      }
-    }
-    // Structure and order unchanged: update properties in-place so Repeater does not rebuild delegates
-    for (var j = 0; j < next.length; j++) {
-      var cur = root.filteredTodos[j]
-      var upd = next[j]
-      cur.title = upd.title
-      cur.description = upd.description
-      cur.profile = upd.profile
-      cur.repo = upd.repo
-      cur.tags = upd.tags
-      cur.location = upd.location
-      cur.dueDate = upd.dueDate
-      cur.reminders = upd.reminders
-      cur.reminder = upd.reminder
-      cur.notified = upd.notified
-      cur.updatedAt = upd.updatedAt
-      if (typeof todoListRepeater !== "undefined" && todoListRepeater && j < todoListRepeater.count) {
-        var delegate = todoListRepeater.itemAt(j)
-        if (delegate) {
-          if (typeof delegate.updateModelData === "function") {
-            delegate.updateModelData(upd)
-          } else {
-            delegate.modelData = upd
-          }
+    var sameStructure = Boolean(root.filteredTodos && root.filteredTodos.length === next.length)
+    if (sameStructure) {
+      for (var i = 0; i < next.length; i++) {
+        if (root.filteredTodos[i].id !== next[i].id || root.filteredTodos[i].done !== next[i].done) {
+          sameStructure = false
+          break
         }
       }
     }
+    if (sameStructure) {
+      // Structure and order unchanged: update properties in-place so Repeater does not rebuild delegates
+      for (var j = 0; j < next.length; j++) {
+        var cur = root.filteredTodos[j]
+        var upd = next[j]
+        cur.title = upd.title
+        cur.description = upd.description
+        cur.profile = upd.profile
+        cur.repo = upd.repo
+        cur.tags = upd.tags
+        cur.location = upd.location
+        cur.dueDate = upd.dueDate
+        cur.reminders = upd.reminders
+        cur.reminder = upd.reminder
+        cur.notified = upd.notified
+        cur.updatedAt = upd.updatedAt
+        if (typeof todoListRepeater !== "undefined" && todoListRepeater && j < todoListRepeater.count) {
+          var delegate = todoListRepeater.itemAt(j)
+          if (delegate && typeof delegate.updateModelData === "function") {
+            delegate.updateModelData(upd)
+          }
+        }
+      }
+      root.checkExpandedSubSectionValidity(next)
+      return
+    }
+
+    var doSuppress = Boolean(suppressTransitions)
+    if (doSuppress) {
+      root._suppressRowTransitions = true
+    }
+
+    root._filteredEpoch++
+    root.filteredTodos = next
+    if (next.length > root.taskSlotCount) {
+      root.taskSlotCount = next.length
+    } else if (!doSuppress) {
+      var totalStoreTodos = (root.store && TodoStore.isList(root.store.todos)) ? root.store.todos.length : 0
+      var cap = Math.max(24, totalStoreTodos)
+      if (root.taskSlotCount > cap) {
+        root.taskSlotCount = Math.max(next.length, cap)
+      }
+    }
+    if (doSuppress && root.expandedTaskId === -1 && typeof todoListFlickable !== "undefined" && todoListFlickable) {
+      todoListFlickable.contentY = 0
+    }
     root.checkExpandedSubSectionValidity(next)
+
+    if (doSuppress) {
+      Qt.callLater(function() {
+        root._suppressRowTransitions = false
+      })
+    }
   }
 
-  onSearchQueryChanged: syncFilteredTodos()
-  onStoreChanged: syncFilteredTodos()
+  onSearchQueryChanged: syncFilteredTodos(true)
+  onStoreChanged: {
+    syncVisibleProfiles()
+    if (!root._inFilterSwitch) {
+      syncFilteredTodos(false)
+    }
+  }
   Component.onCompleted: {
-    syncFilteredTodos()
+    syncVisibleProfiles()
+    syncFilteredTodos(true)
     if (root.bindingsFilePath && loadBindingsProc) {
       loadBindingsProc.running = true
     }
@@ -788,11 +862,10 @@ Item {
     savePendingNotes()
     if (barWidget) {
       barWidget.addTodo(title, description, profile, reminder)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.addTodo(root.store, title, description, profile, reminder)
     }
-    syncFilteredTodos()
   }
 
   function applyToggleTodo(id) {
@@ -802,11 +875,10 @@ Item {
     }
     if (barWidget) {
       barWidget.toggleTodo(id)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.toggleTodo(root.store, id)
     }
-    syncFilteredTodos()
   }
 
   function flushPendingCompletions() {
@@ -868,31 +940,28 @@ Item {
     savePendingNotes()
     if (barWidget) {
       barWidget.removeTodo(id)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.removeTodo(root.store, id)
     }
-    syncFilteredTodos()
   }
 
   function updateTodo(id, fields) {
     if (barWidget) {
       barWidget.updateTodo(id, fields)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.updateTodo(root.store, id, fields)
     }
-    syncFilteredTodos()
   }
 
   function saveStore(newStore, actionName) {
     if (barWidget && typeof barWidget.saveStore === "function") {
       barWidget.saveStore(newStore, actionName)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = newStore
     }
-    syncFilteredTodos()
   }
 
   function addReminder(taskId, reminderTime, label) {
@@ -943,7 +1012,7 @@ Item {
     var clearedCount = root.completedCount
     if (barWidget) {
       barWidget.clearCompleted(profile)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       var res = TodoStore.archiveCompleted(root.store, profile, "")
       root.store = res.updatedStore
@@ -951,7 +1020,6 @@ Item {
     root.pendingCompletionIds = []
     root.slidingOutTaskIds = []
     root.justCompletedTaskIds = []
-    syncFilteredTodos()
     if (root.filteredTodos && root.cursorIndex >= root.filteredTodos.length) {
       root.cursorIndex = Math.max(0, root.filteredTodos.length - 1)
     }
@@ -964,11 +1032,10 @@ Item {
     savePendingNotes()
     if (barWidget) {
       barWidget.addProfile(name)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.addProfile(root.store, name)
     }
-    syncFilteredTodos()
   }
 
   // ---- Task context menu (K) -------------------------------------------------
@@ -1231,9 +1298,12 @@ Item {
   }
 
   onCurrentFilterChanged: {
-    syncFilteredTodos()
-    flushPendingCompletions()
+    root._inFilterSwitch = true
     savePendingNotes()
+    flushPendingCompletions()
+    root._inFilterSwitch = false
+    syncVisibleProfiles()
+    syncFilteredTodos(true)
     Qt.callLater(function() { root.ensureProfileVisible(root.currentFilter) })
   }
 
@@ -1709,7 +1779,7 @@ Item {
             Rectangle {
               id: profPill
               required property string modelData
-              readonly property int count: TodoStore.getPendingCount(root.store, modelData)
+              readonly property int count: (root.profilePendingCounts && root.profilePendingCounts[modelData]) ? root.profilePendingCounts[modelData] : 0
               implicitWidth: profPillRow.implicitWidth + Style.space(10)
               implicitHeight: Style.space(24)
               radius: implicitHeight / 2
@@ -2196,6 +2266,7 @@ Item {
       boundsBehavior: Flickable.StopAtBounds
 
       Behavior on contentY {
+        enabled: !root._suppressRowTransitions
         NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
       }
 
@@ -2215,25 +2286,30 @@ Item {
 
         Repeater {
           id: todoListRepeater
-          model: root.filteredTodos
+          model: root.taskSlotCount
 
           Item {
             id: delegateRoot
-            required property var modelData
             required property int index
+            property var _inPlaceData: null
+            property int _inPlaceEpoch: -1
+            readonly property var modelData: (_inPlaceEpoch === root._filteredEpoch && _inPlaceData)
+              ? _inPlaceData
+              : ((index >= 0 && index < root.filteredTodos.length) ? root.filteredTodos[index] : root._emptyTask)
+            readonly property bool hasTask: Boolean(delegateRoot.modelData && delegateRoot.modelData.id !== "__ardoise_empty__")
 
-            readonly property bool isPendingCompletion: root.pendingCompletionIds.indexOf(delegateRoot.modelData.id) !== -1
-            readonly property bool isSlidingOut: root.slidingOutTaskIds.indexOf(delegateRoot.modelData.id) !== -1
-            readonly property bool isJustCompleted: root.justCompletedTaskIds.indexOf(delegateRoot.modelData.id) !== -1
-            readonly property bool isDone: Boolean(delegateRoot.modelData.done || isPendingCompletion)
-            readonly property bool isFirstCompleted: delegateRoot.modelData.done && !isPendingCompletion && (delegateRoot.index === 0 || !root.filteredTodos[delegateRoot.index - 1].done)
-            readonly property bool isHiddenByFold: delegateRoot.modelData.done && !isPendingCompletion && !root.completedFoldOpen
-            readonly property bool isTargetedByClear: delegateRoot.isDone && (!root.currentFilter || root.currentFilter === "all" || delegateRoot.modelData.profile === root.currentFilter)
+            readonly property bool isPendingCompletion: delegateRoot.hasTask && (root.pendingCompletionIds.indexOf(delegateRoot.modelData.id) !== -1)
+            readonly property bool isSlidingOut: delegateRoot.hasTask && (root.slidingOutTaskIds.indexOf(delegateRoot.modelData.id) !== -1)
+            readonly property bool isJustCompleted: delegateRoot.hasTask && (root.justCompletedTaskIds.indexOf(delegateRoot.modelData.id) !== -1)
+            readonly property bool isDone: delegateRoot.hasTask && Boolean(delegateRoot.modelData.done || isPendingCompletion)
+            readonly property bool isFirstCompleted: delegateRoot.hasTask && delegateRoot.modelData.done && !isPendingCompletion && (delegateRoot.index === 0 || (delegateRoot.index - 1 < root.filteredTodos.length && root.filteredTodos[delegateRoot.index - 1] && !root.filteredTodos[delegateRoot.index - 1].done))
+            readonly property bool isHiddenByFold: delegateRoot.hasTask && delegateRoot.modelData.done && !isPendingCompletion && !root.completedFoldOpen
+            readonly property bool isTargetedByClear: delegateRoot.hasTask && delegateRoot.isDone && (!root.currentFilter || root.currentFilter === "all" || delegateRoot.modelData.profile === root.currentFilter)
 
-            readonly property alias descAreaInstance: itemRow.descAreaInstance
+            readonly property var descAreaInstance: itemRow.descAreaInstance
             function updateModelData(data) {
-              delegateRoot.modelData = data
-              if (itemRow) itemRow.modelData = data
+              delegateRoot._inPlaceData = data || root._emptyTask
+              delegateRoot._inPlaceEpoch = root._filteredEpoch
             }
             function ensureDueDateVisible(idx) {
               if (itemRow && itemRow.ensureDueDateVisible) {
@@ -2261,20 +2337,29 @@ Item {
               }
             }
 
+            readonly property bool showRowSep: delegateRoot.hasTask &&
+              !delegateRoot.isHiddenByFold &&
+              !delegateRoot.isSlidingOut &&
+              (delegateRoot.index < root.filteredTodos.length - 1) &&
+              !(!delegateRoot.modelData.done &&
+                root.filteredTodos[delegateRoot.index + 1] &&
+                root.filteredTodos[delegateRoot.index + 1].done &&
+                root.pendingCompletionIds.indexOf(root.filteredTodos[delegateRoot.index + 1].id) === -1)
+
             width: parent.width
-            visible: (!isHiddenByFold || isFirstCompleted) && (implicitHeight > 0)
+            visible: delegateRoot.hasTask && (!isHiddenByFold || isFirstCompleted)
             clip: isSlidingOut
             implicitHeight: {
-              if (isSlidingOut) return 0
+              if (!delegateRoot.hasTask || isSlidingOut) return 0
               var h = 0
-              if (isFirstCompleted) h += completedHeader.implicitHeight + (isHiddenByFold ? 0 : Style.space(4))
-              if (!isHiddenByFold) h += itemRow.implicitHeight + (rowSep.visible ? (rowSep.implicitHeight + Style.space(4)) : 0)
+              if (isFirstCompleted) h += Style.space(26) + (isHiddenByFold ? 0 : Style.space(4))
+              if (!isHiddenByFold) h += itemRow.implicitHeight + (delegateRoot.showRowSep ? (rowSep.implicitHeight + Style.space(4)) : 0)
               return h
             }
             height: implicitHeight
 
             Behavior on implicitHeight {
-              enabled: delegateRoot.isSlidingOut || delegateRoot.isHiddenByFold
+              enabled: !root._suppressRowTransitions && (delegateRoot.isSlidingOut || delegateRoot.isHiddenByFold)
               NumberAnimation { duration: 250; easing.type: Easing.InOutQuad }
             }
 
@@ -2285,7 +2370,7 @@ Item {
               anchors.top: parent.top
               anchors.left: parent.left
               anchors.right: parent.right
-              implicitHeight: visible ? Style.space(26) : 0
+              implicitHeight: delegateRoot.isFirstCompleted ? Style.space(26) : 0
               height: implicitHeight
 
               // Left divider line
@@ -2362,55 +2447,61 @@ Item {
 
             Rectangle {
               id: itemRow
-              property var modelData: delegateRoot.modelData
-              property int index: delegateRoot.index
+              readonly property var modelData: delegateRoot.modelData
+              readonly property int index: delegateRoot.index
               anchors.top: delegateRoot.isFirstCompleted ? completedHeader.bottom : parent.top
               anchors.topMargin: delegateRoot.isFirstCompleted ? Style.space(4) : 0
               anchors.left: parent.left
               anchors.right: parent.right
-              visible: !delegateRoot.isHiddenByFold
+              visible: delegateRoot.hasTask && !delegateRoot.isHiddenByFold
 
-              readonly property alias descAreaInstance: descArea
-              readonly property bool hasNotes: Boolean(itemRow.modelData.description && itemRow.modelData.description.trim().length > 0)
-              readonly property var dueDateState: TodoStore.getDueDateState(itemRow.modelData.dueDate, itemRow.isDone)
-              readonly property string formattedDueDate: TodoStore.formatDueDate(itemRow.modelData.dueDate)
-              readonly property var reminderState: TodoStore.getReminderChipState(itemRow.modelData)
-              readonly property string formattedReminderText: TodoStore.formatReminderBadge(
+              readonly property var descAreaInstance: expandedDetailsLoader.item ? expandedDetailsLoader.item.descAreaInstance : null
+              readonly property bool hasNotes: delegateRoot.hasTask && Boolean(itemRow.modelData.description && itemRow.modelData.description.trim().length > 0)
+              readonly property var dueDateState: delegateRoot.hasTask ? TodoStore.getDueDateState(itemRow.modelData.dueDate, itemRow.isDone) : ({ valid: false, isOverdue: false, isDueToday: false, isUpcoming: false })
+              readonly property string formattedDueDate: (delegateRoot.hasTask && itemRow.modelData.dueDate) ? TodoStore.formatDueDate(itemRow.modelData.dueDate) : ""
+              readonly property var reminderState: delegateRoot.hasTask ? TodoStore.getReminderChipState(itemRow.modelData) : ({ hasReminders: false, isOverdue: false, isDueToday: false, isFired: false })
+              readonly property string formattedReminderText: (delegateRoot.hasTask && itemRow.reminderState.hasReminders) ? TodoStore.formatReminderBadge(
                 (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0)
                   ? itemRow.modelData.reminders
                   : itemRow.modelData.reminder
-              )
-              readonly property bool hasChips: Boolean(
+              ) : ""
+              readonly property var taskTags: (delegateRoot.hasTask && TodoStore.isList(itemRow.modelData.tags)) ? itemRow.modelData.tags : []
+              property int tagSlotCount: 0
+              onTaskTagsChanged: {
+                if (taskTags.length > tagSlotCount) {
+                  tagSlotCount = taskTags.length
+                }
+              }
+              readonly property bool hasChips: delegateRoot.hasTask && Boolean(
                 (itemRow.dueDateState.valid && itemRow.formattedDueDate.length > 0) ||
                 (itemRow.reminderState.hasReminders && itemRow.formattedReminderText.length > 0) ||
                 itemRow.modelData.repo ||
-                (itemRow.modelData.tags && itemRow.modelData.tags.length > 0)
+                (itemRow.taskTags.length > 0)
               )
               readonly property bool hasBadges: hasChips
-              readonly property bool isEditing: root.editingTaskId === itemRow.modelData.id
-              readonly property bool isCursorSelected: root.cursorActive && (root.focusSection === "tasks") && (delegateRoot.index === root.cursorIndex)
+              readonly property bool isEditing: delegateRoot.hasTask && (root.editingTaskId === itemRow.modelData.id)
+              readonly property bool isCursorSelected: delegateRoot.hasTask && root.cursorActive && (root.focusSection === "tasks") && (delegateRoot.index === root.cursorIndex)
               readonly property bool isHeaderFocused: isEditing || (isCursorSelected && (!isExpanded || root.expandedSubSection === "header"))
-              readonly property bool isExpanded: root.expandedTaskId === itemRow.modelData.id
+              readonly property bool isExpanded: delegateRoot.hasTask && (root.expandedTaskId === itemRow.modelData.id)
               readonly property bool isDone: delegateRoot.isDone
-              readonly property bool isOverdueTask: !isDone && TodoStore.isOverdue(itemRow.modelData)
-              readonly property bool isDueTodayTask: !isDone && !isOverdueTask && TodoStore.isTaskDueToday(itemRow.modelData)
+              readonly property bool isOverdueTask: delegateRoot.hasTask && !isDone && TodoStore.isOverdue(itemRow.modelData)
+              readonly property bool isDueTodayTask: delegateRoot.hasTask && !isDone && !isOverdueTask && TodoStore.isTaskDueToday(itemRow.modelData)
 
               function ensureDueDateVisible(idx) {
-                if (dueDatePillsFlickable) {
-                  dueDatePillsFlickable.ensureVisible(idx)
+                if (expandedDetailsLoader.item && typeof expandedDetailsLoader.item.ensureDueDateVisible === "function") {
+                  expandedDetailsLoader.item.ensureDueDateVisible(idx)
                 }
               }
 
               function ensureReminderVisible(idx) {
-                if (reminderPillsFlickable) {
-                  reminderPillsFlickable.ensureVisible(idx)
+                if (expandedDetailsLoader.item && typeof expandedDetailsLoader.item.ensureReminderVisible === "function") {
+                  expandedDetailsLoader.item.ensureReminderVisible(idx)
                 }
               }
 
               function ensureReassignProfileVisible(idx) {
-                if (profReassignFlickable) {
-                  if (idx < 0) profReassignFlickable.resetScroll()
-                  else profReassignFlickable.ensureVisible(idx)
+                if (expandedDetailsLoader.item && typeof expandedDetailsLoader.item.ensureReassignProfileVisible === "function") {
+                  expandedDetailsLoader.item.ensureReassignProfileVisible(idx)
                 }
               }
 
@@ -2424,7 +2515,7 @@ Item {
 
               width: parent.width
               clip: (itemRowHeightAnim && itemRowHeightAnim.running) || delegateRoot.isSlidingOut
-              implicitHeight: delegateRoot.isHiddenByFold ? 0 : (isExpanded
+              implicitHeight: (!delegateRoot.hasTask || delegateRoot.isHiddenByFold) ? 0 : (isExpanded
                 ? (expandedContent.implicitHeight + Style.space(16))
                 : (Style.space(34) + (hasNotes ? Style.space(18) : 0) + (hasBadges ? Style.space(22) : 0)))
               height: implicitHeight
@@ -2444,6 +2535,7 @@ Item {
               opacity: delegateRoot.isSlidingOut ? 0.0 : 1.0
 
               Behavior on opacity {
+                enabled: !root._suppressRowTransitions
                 NumberAnimation { duration: 220 }
               }
 
@@ -2453,6 +2545,7 @@ Item {
                   y: delegateRoot.isSlidingOut ? Style.space(24) : 0
 
                   Behavior on y {
+                    enabled: !root._suppressRowTransitions
                     NumberAnimation { duration: 250; easing.type: Easing.InCubic }
                   }
                 },
@@ -2475,11 +2568,12 @@ Item {
                 anchors.fill: parent
                 radius: itemRow.radius
                 color: Color.accent
-                opacity: (root.copiedTaskId === itemRow.modelData.id) ? 0.18 : 0.0
+                opacity: (delegateRoot.hasTask && root.copiedTaskId === itemRow.modelData.id) ? 0.18 : 0.0
                 visible: opacity > 0
                 z: 0
 
                 Behavior on opacity {
+                  enabled: !root._suppressRowTransitions
                   NumberAnimation { duration: 180; easing.type: Easing.OutQuad }
                 }
               }
@@ -2549,9 +2643,10 @@ Item {
                 NumberAnimation { target: rowSlideTranslate; property: "y"; to: 0; duration: 260; easing.type: Easing.OutBack }
               }
 
-              Behavior on color { ColorAnimation { duration: 150 } }
+              Behavior on color { enabled: !root._suppressRowTransitions; ColorAnimation { duration: 150 } }
 
               Behavior on implicitHeight {
+                enabled: !root._suppressRowTransitions
                 NumberAnimation {
                   id: itemRowHeightAnim
                   duration: 200
@@ -2570,8 +2665,10 @@ Item {
 
               onIsExpandedChanged: {
                 if (itemRow.isExpanded) {
-                  root.descArea = descArea
-                  var profs = TodoStore.getSortedProfiles(root.store, false, "")
+                  if (expandedDetailsLoader.item && expandedDetailsLoader.item.descAreaInstance) {
+                    root.descArea = expandedDetailsLoader.item.descAreaInstance
+                  }
+                  var profs = root.allSortedProfiles
                   var curIdx = profs.indexOf(itemRow.modelData.profile)
                   if (curIdx >= 0) {
                     root.expandedProfileIndex = curIdx
@@ -2581,7 +2678,7 @@ Item {
                       }
                     })
                   }
-                } else if (root.descArea === descArea) {
+                } else if (root.descArea && expandedDetailsLoader.item && root.descArea === expandedDetailsLoader.item.descAreaInstance) {
                   root.descArea = null
                 }
               }
@@ -2670,7 +2767,7 @@ Item {
                     readonly property real firstLineCenterY: titleLabel.y + firstLineHeight / 2
                     readonly property real firstLineCenterOffset: titleWraps ? (firstLineCenterY - height / 2) : 0
 
-                    implicitHeight: Math.max(Style.space(22), Math.max(checkBtn.implicitHeight, Math.max(titleLabel.implicitHeight, Math.max(titleEditor.implicitHeight, rowActions.implicitHeight))))
+                    implicitHeight: Math.max(Style.space(22), Math.max(checkBtn.implicitHeight, Math.max(titleLabel.implicitHeight, Math.max(titleEditorLoader.implicitHeight, rowActions.implicitHeight))))
                     height: implicitHeight
 
                     // Checkbox on the left
@@ -2682,6 +2779,7 @@ Item {
                       checked: itemRow.isDone
                       isOverdue: itemRow.isOverdueTask
                       isDueToday: itemRow.isDueTodayTask
+                      animateTransitions: !root._suppressRowTransitions
                       bar: root.bar
                       barForeground: root.barForeground
                       warningColor: root.warningColor
@@ -2826,10 +2924,12 @@ Item {
                       elide: itemRow.isExpanded ? Text.ElideNone : Text.ElideRight
 
                       Behavior on opacity {
+                        enabled: !root._suppressRowTransitions
                         NumberAnimation { duration: 180 }
                       }
 
                       Behavior on color {
+                        enabled: !root._suppressRowTransitions
                         ColorAnimation { duration: 180 }
                       }
 
@@ -2860,46 +2960,52 @@ Item {
                       }
                     }
 
-                    // Inline Title Editor (shown when editingTaskId matches)
-                    TextField {
-                      id: titleEditor
-                      visible: root.editingTaskId === itemRow.modelData.id
+                    // Inline Title Editor (lazy-loaded only when editingTaskId matches)
+                    Loader {
+                      id: titleEditorLoader
+                      active: itemRow.isEditing
+                      visible: itemRow.isEditing
                       anchors.left: checkBtn.right
                       anchors.leftMargin: Style.space(8)
                       anchors.right: profInlineLabel.visible ? profInlineLabel.left : rowActions.left
                       anchors.rightMargin: Style.space(6)
                       anchors.verticalCenter: parent.verticalCenter
                       anchors.verticalCenterOffset: titleRowItem.firstLineCenterOffset
-                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                      font.pixelSize: Style.font.caption
-                      color: root.barForeground
-                      topPadding: Style.space(2)
-                      bottomPadding: Style.space(2)
-                      leftPadding: Style.space(6)
-                      rightPadding: Style.space(6)
-                      verticalAlignment: Text.AlignVCenter
-                      background: BorderSurface {
-                        color: Util.alpha(Color.accent, 0.08)
-                        borderSpec: Border.flat(Color.accent, 1.5)
-                        radius: Style.cornerRadius
-                      }
-                      onVisibleChanged: {
-                        if (visible) {
-                          text = itemRow.modelData.title || ""
-                          forceActiveFocus()
-                          selectAll()
-                        }
-                      }
-                      onAccepted: {
-                        root.commitEditingTask(itemRow.modelData.id, text)
-                      }
-                      Keys.onEscapePressed: function(event) {
-                        event.accepted = true
-                        root.cancelEditingTask()
-                      }
-                      onActiveFocusChanged: {
-                        if (!activeFocus && root.editingTaskId === itemRow.modelData.id) {
-                          root.commitEditingTask(itemRow.modelData.id, text)
+                      height: active ? implicitHeight : 0
+                      sourceComponent: Component {
+                        TextField {
+                          id: titleEditor
+                          width: parent ? parent.width : 0
+                          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                          font.pixelSize: Style.font.caption
+                          color: root.barForeground
+                          topPadding: Style.space(2)
+                          bottomPadding: Style.space(2)
+                          leftPadding: Style.space(6)
+                          rightPadding: Style.space(6)
+                          verticalAlignment: Text.AlignVCenter
+                          background: BorderSurface {
+                            color: Util.alpha(Color.accent, 0.08)
+                            borderSpec: Border.flat(Color.accent, 1.5)
+                            radius: Style.cornerRadius
+                          }
+                          Component.onCompleted: {
+                            text = itemRow.modelData.title || ""
+                            forceActiveFocus()
+                            selectAll()
+                          }
+                          onAccepted: {
+                            root.commitEditingTask(itemRow.modelData.id, text)
+                          }
+                          Keys.onEscapePressed: function(event) {
+                            event.accepted = true
+                            root.cancelEditingTask()
+                          }
+                          onActiveFocusChanged: {
+                            if (!activeFocus && root.editingTaskId === itemRow.modelData.id) {
+                              root.commitEditingTask(itemRow.modelData.id, text)
+                            }
+                          }
                         }
                       }
                     }
@@ -2921,9 +3027,11 @@ Item {
                       width: itemRow.isDone ? Math.min(titleLabel.contentWidth, titleLabel.width) : 0
 
                       Behavior on width {
+                        enabled: !root._suppressRowTransitions
                         NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
                       }
                       Behavior on opacity {
+                        enabled: !root._suppressRowTransitions
                         NumberAnimation { duration: 160 }
                       }
                     }
@@ -3094,14 +3202,16 @@ Item {
                           }
                         }
 
-                        // Tag chips
+                        // Tag chips (pooled slots so tab switches update in-place without recreating delegates)
                         Repeater {
-                          model: itemRow.modelData.tags || []
+                          model: itemRow.tagSlotCount
 
                           Ui.Chip {
-                            required property string modelData
+                            required property int index
+                            readonly property string tagValue: (index >= 0 && index < itemRow.taskTags.length) ? String(itemRow.taskTags[index] || "") : ""
+                            visible: tagValue.length > 0
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "#" + modelData
+                            text: tagValue.length > 0 ? ("#" + tagValue) : ""
                             chipColor: root.secondaryText
                             maximumWidth: Style.space(65)
                             fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
@@ -3112,23 +3222,50 @@ Item {
                   }
                 }
 
-                // Expanded Details Section
-                Column {
-                  id: expandedDetailsCol
-                  visible: itemRow.isExpanded
+                // Expanded Details Section (lazy-loaded only while expanded or fading out)
+                Loader {
+                  id: expandedDetailsLoader
+                  active: itemRow.isExpanded || opacity > 0.01
+                  visible: itemRow.isExpanded || opacity > 0.01
                   opacity: itemRow.isExpanded ? 1.0 : 0.0
                   width: parent.width
-                  height: visible ? implicitHeight : 0
-                  spacing: Style.space(6)
+                  height: itemRow.isExpanded ? implicitHeight : 0
 
                   Behavior on opacity {
+                    enabled: !root._suppressRowTransitions
                     NumberAnimation {
                       duration: 180
                       easing.type: Easing.OutCubic
                     }
                   }
 
-                  PanelSeparator { width: parent.width }
+                  sourceComponent: Component {
+                    Column {
+                      id: expandedDetailsCol
+                      width: parent ? parent.width : 0
+                      spacing: Style.space(6)
+                      readonly property alias descAreaInstance: descArea
+
+                      function ensureDueDateVisible(idx) {
+                        if (dueDatePillsFlickable) {
+                          dueDatePillsFlickable.ensureVisible(idx)
+                        }
+                      }
+
+                      function ensureReminderVisible(idx) {
+                        if (reminderPillsFlickable) {
+                          reminderPillsFlickable.ensureVisible(idx)
+                        }
+                      }
+
+                      function ensureReassignProfileVisible(idx) {
+                        if (profReassignFlickable) {
+                          if (idx < 0) profReassignFlickable.resetScroll()
+                          else profReassignFlickable.ensureVisible(idx)
+                        }
+                      }
+
+                      PanelSeparator { width: parent.width }
 
                 // Description / Notes input (reusable multi-line TaskNotesArea component)
                 TaskNotesArea {
@@ -3445,7 +3582,7 @@ Item {
                     anchors.bottom: parent.bottom
                     fadeColor: root.expandedCardColor
                     store: root.store
-                    profiles: TodoStore.getSortedProfiles(root.store, false, "")
+                    profiles: root.allSortedProfiles
                     selectedProfile: itemRow.modelData.profile || ""
                     focusedIndex: root.expandedProfileIndex
                     isNavFocused: (root.expandedSubSection === "profiles") && (root.expandedProfileIndex >= 0)
@@ -3459,23 +3596,31 @@ Item {
                   }
                 }
 
-                // Autocomplete Search Box for Profiles
-                Ui.TagProfileSearchBox {
-                  id: profSearchBox
-                  visible: (root.activeSearchTaskId === itemRow.modelData.id) && (root.activeSearchMode === "profile")
+                // Autocomplete Search Box for Profiles (lazy-loaded only while active)
+                Loader {
+                  id: profSearchBoxLoader
+                  active: (root.activeSearchTaskId === itemRow.modelData.id) && (root.activeSearchMode === "profile")
+                  visible: active
                   width: parent.width
-                  mode: "profile"
-                  store: root.store
-                  bar: root.bar
-                  currentProfile: itemRow.modelData.profile || ""
-                  onProfileSelected: function(prof) {
-                    root.closeTaskSearch()
-                    root.updateTodo(itemRow.modelData.id, { profile: prof })
-                  }
-                  onClosed: {
-                    root.closeTaskSearch()
-                    if (root.expandedSubSection === "profiles") {
-                      root.expandedProfileIndex = -1
+                  height: active ? implicitHeight : 0
+                  sourceComponent: Component {
+                    Ui.TagProfileSearchBox {
+                      id: profSearchBox
+                      width: parent ? parent.width : 0
+                      mode: "profile"
+                      store: root.store
+                      bar: root.bar
+                      currentProfile: itemRow.modelData.profile || ""
+                      onProfileSelected: function(prof) {
+                        root.closeTaskSearch()
+                        root.updateTodo(itemRow.modelData.id, { profile: prof })
+                      }
+                      onClosed: {
+                        root.closeTaskSearch()
+                        if (root.expandedSubSection === "profiles") {
+                          root.expandedProfileIndex = -1
+                        }
+                      }
                     }
                   }
                 }
@@ -3668,28 +3813,38 @@ Item {
                   }
                 }
 
-                // Autocomplete Search Box for Tags
-                Ui.TagProfileSearchBox {
-                  id: tagSearchBox
-                  visible: (root.activeSearchTaskId === itemRow.modelData.id) && (root.activeSearchMode === "tag")
+                // Autocomplete Search Box for Tags (lazy-loaded only while active)
+                Loader {
+                  id: tagSearchBoxLoader
+                  active: (root.activeSearchTaskId === itemRow.modelData.id) && (root.activeSearchMode === "tag")
+                  visible: active
                   width: parent.width
-                  mode: "tag"
-                  store: root.store
-                  bar: root.bar
-                  currentTags: itemRow.modelData.tags || []
-                  onTagSelected: function(tag) {
-                    root.closeTaskSearch()
-                    root.addTagToTask(itemRow.modelData.id, tag)
-                  }
-                  onClosed: {
-                    root.closeTaskSearch()
-                    if (root.expandedSubSection === "tags") {
-                      root.expandedTagIndex = -1
+                  height: active ? implicitHeight : 0
+                  sourceComponent: Component {
+                    Ui.TagProfileSearchBox {
+                      id: tagSearchBox
+                      width: parent ? parent.width : 0
+                      mode: "tag"
+                      store: root.store
+                      bar: root.bar
+                      currentTags: itemRow.modelData.tags || []
+                      onTagSelected: function(tag) {
+                        root.closeTaskSearch()
+                        root.addTagToTask(itemRow.modelData.id, tag)
+                      }
+                      onClosed: {
+                        root.closeTaskSearch()
+                        if (root.expandedSubSection === "tags") {
+                          root.expandedTagIndex = -1
+                        }
+                      }
                     }
                   }
                 }
               }
             }
+          }
+          }
           }
 
             PanelSeparator {
@@ -3702,13 +3857,7 @@ Item {
               anchors.rightMargin: Style.space(10)
               strength: 0.08
               foreground: root.barForeground || Color.foreground
-              visible: !delegateRoot.isHiddenByFold &&
-                       !delegateRoot.isSlidingOut &&
-                       (delegateRoot.index < root.filteredTodos.length - 1) &&
-                       !(!delegateRoot.modelData.done &&
-                         root.filteredTodos[delegateRoot.index + 1] &&
-                         root.filteredTodos[delegateRoot.index + 1].done &&
-                         root.pendingCompletionIds.indexOf(root.filteredTodos[delegateRoot.index + 1].id) === -1)
+              visible: delegateRoot.showRowSep
             }
           }
         }

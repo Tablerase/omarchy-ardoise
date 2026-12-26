@@ -1682,6 +1682,27 @@ function getPendingCount(store, profileFilter) {
 }
 
 /**
+ * Counts pending (uncompleted) tasks grouped by profile in a single O(N) pass.
+ * @param {TodoStoreData|null|undefined} store
+ * @returns {Record<string, number>}
+ */
+function getPendingCountsByProfile(store) {
+  /** @type {Record<string, number>} */
+  var counts = {}
+  if (!store || !isList(store.todos)) return counts
+  for (var i = 0; i < store.todos.length; i++) {
+    var t = store.todos[i]
+    if (t && !t.done) {
+      var p = cleanProfileName(t.profile)
+      if (p && p !== "all") {
+        counts[p] = (counts[p] || 0) + 1
+      }
+    }
+  }
+  return counts
+}
+
+/**
  * Comparator function to sort tasks according to:
  * 1. Due/reminder time (incomplete tasks with dueDate or reminder, sorted by earliest target first)
  * 2. Active incomplete tasks (without dueDate/reminder, sorted by recency descending)
@@ -4783,11 +4804,33 @@ function rgbToHex(r, g, b) {
                (ib < 16 ? "0" : "") + ib.toString(16)
 }
 
+/** @type {Record<string, string>} */
+var _readableSecondaryCache = Object.create(null)
+var _readableSecondaryCacheSize = 0
+var MAX_READABLE_SECONDARY_CACHE = 32
+
+/**
+ * Produces a stable string key for a color value (QColor object or CSS/hex string).
+ * @param {any} color
+ * @returns {string}
+ */
+function _colorKey(color) {
+  if (!color) return ""
+  if (typeof color === "object" && typeof color.r === "number" && typeof color.g === "number" && typeof color.b === "number") {
+    var a = (typeof color.a === "number") ? color.a : 1.0
+    return Math.round(color.r * 255) + "," + Math.round(color.g * 255) + "," + Math.round(color.b * 255) + "," + Math.round(a * 255)
+  }
+  return String(color).trim()
+}
+
 /**
  * Returns a readable secondary/muted color that achieves at least targetContrast (default 3.4)
  * against the provided background color. If the current muted color already has sufficient
  * contrast, it is returned. Otherwise, it blends or steps towards foreground until targetContrast
  * is reached.
+ *
+ * Results are memoized by color tuple so repeated UI component instantiations avoid
+ * re-running the 20-step WCAG binary search on identical theme palettes.
  *
  * @param {any} background - The surface background color
  * @param {any} muted - The candidate muted or secondary color
@@ -4796,6 +4839,10 @@ function rgbToHex(r, g, b) {
  * @returns {string} Hex color string (#rrggbb)
  */
 function getReadableSecondary(background, muted, foreground, targetContrast) {
+  var cacheKey = _colorKey(background) + "|" + _colorKey(muted) + "|" + _colorKey(foreground) + "|" + (typeof targetContrast === "number" ? targetContrast : "")
+  var cached = _readableSecondaryCache[cacheKey]
+  if (cached !== undefined) return cached
+
   var fgRatio = getContrastRatio(foreground, background)
   var minRatio
   if (typeof targetContrast === "number" && targetContrast > 0) {
@@ -4805,34 +4852,42 @@ function getReadableSecondary(background, muted, foreground, targetContrast) {
     minRatio = Math.max(3.15, Math.min(3.75, 3.0 + Math.max(0, fgRatio - 6.0) * 0.05))
   }
 
+  var bestHex
   var currentRatio = getContrastRatio(muted, background)
   if (currentRatio >= minRatio) {
     var mParsed = parseColorComponents(muted)
-    return rgbToHex(mParsed[0], mParsed[1], mParsed[2])
-  }
+    bestHex = rgbToHex(mParsed[0], mParsed[1], mParsed[2])
+  } else {
+    var m = parseColorComponents(muted)
+    var f = parseColorComponents(foreground)
 
-  var m = parseColorComponents(muted)
-  var f = parseColorComponents(foreground)
+    // Binary search to find the minimal blend towards foreground that meets minRatio
+    var low = 0.0
+    var high = 1.0
+    bestHex = rgbToHex(f[0], f[1], f[2])
 
-  // Binary search to find the minimal blend towards foreground that meets minRatio
-  var low = 0.0
-  var high = 1.0
-  var bestHex = rgbToHex(f[0], f[1], f[2])
-
-  for (var i = 0; i < 20; i++) {
-    var mid = (low + high) / 2
-    var r = m[0] + (f[0] - m[0]) * mid
-    var g = m[1] + (f[1] - m[1]) * mid
-    var b = m[2] + (f[2] - m[2]) * mid
-    var hex = rgbToHex(r, g, b)
-    var cr = getContrastRatio(hex, background)
-    if (cr >= minRatio) {
-      bestHex = hex
-      high = mid // seek lower blend to stay as close as possible to theme muted
-    } else {
-      low = mid
+    for (var i = 0; i < 20; i++) {
+      var mid = (low + high) / 2
+      var r = m[0] + (f[0] - m[0]) * mid
+      var g = m[1] + (f[1] - m[1]) * mid
+      var b = m[2] + (f[2] - m[2]) * mid
+      var hex = rgbToHex(r, g, b)
+      var cr = getContrastRatio(hex, background)
+      if (cr >= minRatio) {
+        bestHex = hex
+        high = mid // seek lower blend to stay as close as possible to theme muted
+      } else {
+        low = mid
+      }
     }
   }
+
+  if (_readableSecondaryCacheSize >= MAX_READABLE_SECONDARY_CACHE) {
+    _readableSecondaryCache = Object.create(null)
+    _readableSecondaryCacheSize = 0
+  }
+  _readableSecondaryCache[cacheKey] = bestHex
+  _readableSecondaryCacheSize++
 
   return bestHex
 }
@@ -4861,6 +4916,7 @@ if (typeof module !== "undefined" && module.exports) {
     getProfileIcons,
     clearCompleted,
     getPendingCount,
+    getPendingCountsByProfile,
     getFilteredTodos,
     compareTasks,
     getSortedProfiles,
