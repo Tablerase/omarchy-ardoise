@@ -13,6 +13,7 @@ Item {
 
   property var bar: null
   property var barWidget: null
+  property bool panelOpen: true
   property var store: (barWidget && barWidget.store) ? barWidget.store : TodoStore.defaultStore()
 
   onBarWidgetChanged: {
@@ -54,6 +55,18 @@ Item {
   property alias gitModal: gitModal
   property alias archiveModal: archiveModal
   property alias taskMenu: taskMenu
+  property alias emptyBuddyLoader: emptyBuddyLoader
+  property alias newTodoField: newTodoField
+
+  readonly property bool isEmptyTabState: root.filteredTodos.length === 0
+    && !(root.searchActive && root.searchQuery.trim().length > 0)
+  readonly property bool showEmptyBuddy: root.isEmptyTabState
+    && root.panelOpen
+    && !root.showKeyHelp
+    && !root.showGitModal
+    && !root.showArchiveModal
+    && !root.showDatePickerModal
+    && !root.showReminderPickerModal
 
   readonly property color barForeground: root.bar ? root.bar.foreground : Color.foreground
   readonly property color secondaryText: TodoStore.getReadableSecondary(root.cardBackground, Color.muted, root.barForeground)
@@ -2292,6 +2305,7 @@ Item {
           : (root.currentFilter === "all"
               ? "No tasks yet. Type a task above and press Enter!"
               : ("No tasks in #" + (root.currentFilter.length > 20 ? (root.currentFilter.slice(0, 18) + "…") : root.currentFilter) + ". Add one above!"))
+        textFormat: Text.PlainText
         color: root.secondaryText
         font.family: root.bar ? root.bar.fontFamily : Style.font.family
         font.pixelSize: Style.font.caption
@@ -2300,6 +2314,40 @@ Item {
         wrapMode: Text.Wrap
         topPadding: Style.space(8)
         bottomPadding: Style.space(8)
+      }
+
+      // Lazy-loaded empty-tab companion perched on the trailing edge of
+      // emptyStateText so the sentence acts as a dock ledge. Unloads completely
+      // when tasks exist, search has no matches, a modal is open, or the panel
+      // is closed (0% idle overhead).
+      Loader {
+        id: emptyBuddyLoader
+        active: root.showEmptyBuddy
+        visible: active
+        enabled: false
+        readonly property real _trailingX: LayoutMirroring.enabled
+          ? (emptyStateText.x + (emptyStateText.width - emptyStateText.paintedWidth) / 2)
+          : (emptyStateText.x + (emptyStateText.width + emptyStateText.paintedWidth) / 2)
+        readonly property real _dockAnchorX: item ? item.dockAnchorX : Style.spaceReal(33.5)
+        readonly property real _dockY: item ? item.dockY : Style.spaceReal(63)
+        readonly property real _buddyWidth: item ? item.width : Style.spaceReal(88)
+        x: Math.max(0, Math.min(
+             Math.max(0, taskViewport.width - _buddyWidth),
+             Math.round(LayoutMirroring.enabled
+               ? (_trailingX - (_buddyWidth - _dockAnchorX))
+               : (_trailingX - _dockAnchorX))))
+        y: Math.max(0, Math.round(emptyStateText.y + emptyStateText.topPadding - _dockY))
+        sourceComponent: Component {
+          Ui.EmptyStateBuddy {
+            bodyColor: Color.accent
+            laptopColor: root.barForeground
+            screenColor: Color.accent
+            bulbColor: root.warningColor
+            mutedColor: root.secondaryText
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+            userTyping: newTodoField.text.trim().length > 0
+          }
+        }
       }
 
       // Task items list

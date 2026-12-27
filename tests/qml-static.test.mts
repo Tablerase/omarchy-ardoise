@@ -2829,6 +2829,76 @@ test("Title Marquee & Mouse/Keyboard Reveal: MarqueeText component, panel/modal 
   );
 });
 
+test("Empty Tab Companion: EmptyStateBuddy contracts, lazy Loader gating, reduced motion, and DESIGN.md sync", () => {
+  const buddyPath = path.join(repoDir, "ui", "EmptyStateBuddy.qml");
+  assert.ok(fs.existsSync(buddyPath), "ui/EmptyStateBuddy.qml must exist");
+
+  const buddySize = fs.statSync(buddyPath).size;
+  assert.ok(
+    buddySize < 24 * 1024,
+    `ui/EmptyStateBuddy.qml should stay lightweight (<24 KB, got ${buddySize} bytes)`
+  );
+
+  const buddy = fs.readFileSync(buddyPath, "utf8");
+  const buddyStripped = buddy.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
+  const panelQml = fs.readFileSync(path.join(repoDir, "Panel.qml"), "utf8");
+  const panelContent = fs.readFileSync(path.join(repoDir, "PanelContent.qml"), "utf8");
+  const design = fs.readFileSync(path.join(repoDir, "DESIGN.md"), "utf8");
+
+  // 1. Pure QtQuick implementation: zero Canvas/shaders/raster animation assets
+  for (const forbidden of ["Canvas", "ShaderEffect", "MultiEffect", "AnimatedImage", "Image {"]) {
+    assert.ok(
+      !buddyStripped.includes(forbidden),
+      `ui/EmptyStateBuddy.qml must stay pure QtQuick without '${forbidden}'`
+    );
+  }
+
+  // 2. Safety, theme tokens, Nerd Font bulb glyphs, motion compliance, RTL, non-interactive
+  assert.ok(
+    buddy.includes("textFormat: Text.PlainText") &&
+      buddy.includes("\\u{F06E8}") &&
+      buddy.includes("\\u{F0336}") &&
+      buddy.includes("tightBoundingRect") &&
+      buddy.includes("property bool reducedMotion: Style.reduceMotion") &&
+      buddy.includes("Style.duration(") &&
+      buddy.includes("LayoutMirroring.enabled") &&
+      buddy.includes("enabled: false") &&
+      buddy.includes("focus: false") &&
+      buddy.includes("property bool userTyping: false") &&
+      !/\bscale:\s*0(?:\.0+)?(?![.\d])/.test(buddyStripped),
+    "EmptyStateBuddy must use PlainText Nerd Font bulbs with optical centering, Style.reduceMotion, Style.duration, RTL mirroring, userTyping reaction, non-interactive flags, and never scale from 0"
+  );
+
+  // 3. Panel.qml passes panelOpen: root.opened so closed panels unload the companion
+  assert.ok(
+    panelQml.includes("panelOpen: root.opened"),
+    "Panel.qml must bind panelOpen: root.opened on PanelContent so closed panels unload EmptyStateBuddy"
+  );
+
+  // 4. PanelContent.qml lazy-loads via Loader gated on empty non-search open non-modal state
+  assert.ok(
+    panelContent.includes("property bool panelOpen: true") &&
+      panelContent.includes("readonly property bool isEmptyTabState:") &&
+      panelContent.includes("readonly property bool showEmptyBuddy:") &&
+      panelContent.includes("id: emptyBuddyLoader") &&
+      panelContent.includes("active: root.showEmptyBuddy") &&
+      panelContent.includes("Ui.EmptyStateBuddy {") &&
+      panelContent.includes("userTyping: newTodoField.text.trim().length > 0") &&
+      panelContent.includes("bulbColor: root.warningColor") &&
+      panelContent.includes("LayoutMirroring.enabled"),
+    "PanelContent must lazy-load Ui.EmptyStateBuddy via emptyBuddyLoader gated on showEmptyBuddy and wired to newTodoField typing"
+  );
+
+  // 5. DESIGN.md documentation sync
+  assert.ok(
+    design.includes("ui/EmptyStateBuddy.qml") &&
+      design.includes("emptyBuddyLoader") &&
+      design.includes("userTyping"),
+    "DESIGN.md must document ui/EmptyStateBuddy.qml, lazy emptyBuddyLoader unloading, and userTyping reaction"
+  );
+});
+
+
 
 
 
