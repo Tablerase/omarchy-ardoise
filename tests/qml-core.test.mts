@@ -1395,4 +1395,134 @@ ShellRoot {
       fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("Quickshell Core (no compositor): EmptyStateBuddy lazy-loads on empty tabs, reacts to typing, and stops animations under reduced motion", async (t) => {
+    const env = requireShellEnv(t);
+    if (!env) return;
+
+    const sandbox = createSandbox(env.commonsDir, env.uiDir);
+    try {
+      // Seed one task in #work so "all" is non-empty while "#personal" is empty.
+      seedStore(sandbox.dataDir, [
+        { id: 1, title: "Work task", done: false, profile: "work", reminder: null }
+      ]);
+
+      const harnessQml = `
+import QtQuick
+import Quickshell
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    Plugin.BarWidget { id: barWidget }
+    Plugin.PanelContent {
+        id: panelContent
+        width: 480
+        height: 648
+        barWidget: barWidget
+        panelOpen: true
+    }
+
+    property int step: 0
+    property int waitedMs: 0
+
+    Timer {
+        interval: 25
+        running: true
+        repeat: true
+        onTriggered: {
+            root.waitedMs += interval
+            if (root.step === 0) {
+                if (!barWidget._storeLoaded && root.waitedMs < 4000) return
+                if ((!panelContent.store.todos || panelContent.store.todos.length < 1) && root.waitedMs < 4000) return
+                // "all" has 1 task -> companion must stay unloaded
+                console.log("[TEST] nonEmptyActive=" + (panelContent.emptyBuddyLoader.active ? 1 : 0))
+                console.log("[TEST] nonEmptyHasItem=" + (panelContent.emptyBuddyLoader.item ? 1 : 0))
+                panelContent.currentFilter = "personal"
+                root.step = 1
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 1) {
+                if (!panelContent.emptyBuddyLoader.item && root.waitedMs < 2000) return
+                var b = panelContent.emptyBuddyLoader.item
+                console.log("[TEST] emptyActive=" + (panelContent.emptyBuddyLoader.active ? 1 : 0))
+                console.log("[TEST] emptyHasItem=" + (b ? 1 : 0))
+                console.log("[TEST] initialPhase=" + (b ? b.phase : "none"))
+                console.log("[TEST] initialAnimating=" + (b && b.isAnimating ? 1 : 0))
+                console.log("[TEST] boundsOk=" + ((b && panelContent.emptyBuddyLoader.x >= 0 && panelContent.emptyBuddyLoader.y >= 0 && (panelContent.emptyBuddyLoader.x + b.width) <= panelContent.width) ? 1 : 0))
+
+                // Quick Add typing reaction
+                panelContent.newTodoField.text = "Buy milk"
+                console.log("[TEST] typingPhase=" + (b ? b.phase : "none"))
+                console.log("[TEST] typingFlag=" + (b && b.userTyping ? 1 : 0))
+
+                // Clearing input restores thinking phase
+                panelContent.newTodoField.text = ""
+                console.log("[TEST] clearedPhase=" + (b ? b.phase : "none"))
+
+                // Reduced motion halts all animations and switches to reduced phase
+                if (b) b.reducedMotion = true
+                console.log("[TEST] reducedPhase=" + (b ? b.phase : "none"))
+                console.log("[TEST] reducedAnimating=" + (b && b.isAnimating ? 1 : 0))
+                if (b) b.reducedMotion = false
+
+                // Search no-match keeps empty state text-only (unloads companion)
+                panelContent.searchActive = true
+                panelContent.searchQuery = "nomatch"
+                console.log("[TEST] searchActiveBuddy=" + (panelContent.emptyBuddyLoader.active ? 1 : 0))
+                panelContent.searchActive = false
+                panelContent.searchQuery = ""
+
+                // Overlay modals unload companion
+                panelContent.showGitModal = true
+                console.log("[TEST] gitModalBuddy=" + (panelContent.emptyBuddyLoader.active ? 1 : 0))
+                panelContent.showGitModal = false
+
+                panelContent.showArchiveModal = true
+                console.log("[TEST] archiveModalBuddy=" + (panelContent.emptyBuddyLoader.active ? 1 : 0))
+                panelContent.showArchiveModal = false
+
+                panelContent.showKeyHelp = true
+                console.log("[TEST] helpModalBuddy=" + (panelContent.emptyBuddyLoader.active ? 1 : 0))
+                panelContent.showKeyHelp = false
+
+                // Closing panel unloads companion completely
+                panelContent.panelOpen = false
+                console.log("[TEST] closedPanelActive=" + (panelContent.emptyBuddyLoader.active ? 1 : 0))
+                console.log("[TEST] closedPanelHasItem=" + (panelContent.emptyBuddyLoader.item ? 1 : 0))
+                console.log("[TEST] done=1")
+                stop()
+                Qt.exit(0)
+            }
+        }
+    }
+}
+`;
+      const output = await runHarness(env.quickshellPath, sandbox, harnessQml);
+
+      assert.equal(pick(output, "done"), "1", "empty buddy harness did not finish:\n" + output);
+      assert.equal(pick(output, "nonEmptyActive"), "0", "Loader must be inactive when tasks exist");
+      assert.equal(pick(output, "nonEmptyHasItem"), "0", "Loader must not instantiate buddy when tasks exist");
+      assert.equal(pick(output, "emptyActive"), "1", "Loader must activate on empty profile tab");
+      assert.equal(pick(output, "emptyHasItem"), "1", "Loader must instantiate EmptyStateBuddy on empty tab");
+      assert.equal(pick(output, "initialPhase"), "thinking", "companion should begin in thinking phase");
+      assert.equal(pick(output, "initialAnimating"), "1", "companion should animate when open and motion is enabled");
+      assert.equal(pick(output, "boundsOk"), "1", "companion should stay within panel bounds");
+      assert.equal(pick(output, "typingFlag"), "1", "typing in newTodoField must set userTyping=true");
+      assert.equal(pick(output, "typingPhase"), "idea", "typing in newTodoField must immediately trigger idea phase");
+      assert.equal(pick(output, "clearedPhase"), "thinking", "clearing newTodoField must return to thinking phase");
+      assert.equal(pick(output, "reducedPhase"), "reduced", "reducedMotion must switch companion to reduced phase");
+      assert.equal(pick(output, "reducedAnimating"), "0", "reducedMotion must stop all animations");
+      assert.equal(pick(output, "searchActiveBuddy"), "0", "search no-match must unload companion");
+      assert.equal(pick(output, "gitModalBuddy"), "0", "GitModal must unload companion");
+      assert.equal(pick(output, "archiveModalBuddy"), "0", "ArchiveModal must unload companion");
+      assert.equal(pick(output, "helpModalBuddy"), "0", "HelpModal must unload companion");
+      assert.equal(pick(output, "closedPanelActive"), "0", "closing panel must deactivate Loader");
+      assert.equal(pick(output, "closedPanelHasItem"), "0", "closing panel must destroy buddy instance");
+    } finally {
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+    }
+  });
 });

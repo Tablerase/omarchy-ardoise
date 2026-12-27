@@ -216,6 +216,7 @@ Panel {
         anchors.fill: parent
         bar: root.bar
         barWidget: root.barWidget
+        panelOpen: root.opened
         shortcutState: root.shortcutState
         detectedShortcut: root.detectedShortcut
         detectedPanelShortcut: root.detectedPanelShortcut
