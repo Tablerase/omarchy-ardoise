@@ -2898,6 +2898,51 @@ test("Empty Tab Companion: EmptyStateBuddy contracts, lazy Loader gating, reduce
   );
 });
 
+test("External-Write Auto-Snapshots & Dirty-Tree Sync/Rollback Contract", () => {
+  const gitSync = fs.readFileSync(path.join(repoDir, "GitSync.js"), "utf8");
+  const barWidget = fs.readFileSync(path.join(repoDir, "BarWidget.qml"), "utf8");
+  const gitModal = fs.readFileSync(path.join(repoDir, "ui", "GitModal.qml"), "utf8");
+  const design = fs.readFileSync(path.join(repoDir, "DESIGN.md"), "utf8");
+
+  assert.ok(
+    gitSync.includes("function describeStoreChange(prevStore, nextStore)") &&
+      gitSync.includes("describeStoreChange,"),
+    "GitSync.js must implement and export describeStoreChange for privacy-safe external-write commit subjects"
+  );
+
+  assert.ok(
+    barWidget.includes("function primaryWidget()") &&
+      barWidget.includes("function isPrimaryWidget()") &&
+      barWidget.includes("function flushPendingCommit(") &&
+      barWidget.includes("function maybeFlushStartupSnapshot()") &&
+      barWidget.includes("function _recordSelfTodoWrite(") &&
+      barWidget.includes("GitSync.describeStoreChange(prevStore, root.store)"),
+    "BarWidget.qml must detect external todos.json writes via GitSync.describeStoreChange on the primary widget, flush dirty startup snapshots, and expose flushPendingCommit"
+  );
+
+  assert.ok(
+    barWidget.includes("COMMIT_OUT=$(printf \\'%s\\\\n\\' \"$3\" | git commit -F - 2>&1)") &&
+      barWidget.includes("exit 5;") &&
+      barWidget.includes("if (code === 5)") &&
+      barWidget.includes('GitSync.buildCommitMessage(root.deviceName, "Snapshot before rollback", root.pendingCount)'),
+    "BarWidget.syncProcess and rollbackProc must commit dirty working-tree changes via stdin before syncing or rolling back and diagnose commit failures (exit 5)"
+  );
+
+  assert.ok(
+    gitModal.includes('typeof root.barWidget.flushPendingCommit === "function"') &&
+      gitModal.includes("root.barWidget.flushPendingCommit()"),
+    "GitModal._initForOpen must flush pending commits before displaying snapshots"
+  );
+
+  assert.ok(
+    design.includes("GitSync.describeStoreChange") &&
+      design.includes("flushPendingCommit") &&
+      design.includes("maybeFlushStartupSnapshot") &&
+      design.includes("Snapshot before rollback"),
+    "DESIGN.md must stay synced with external-write auto-snapshot, startup/modal flush, dirty-tree sync, and pre-rollback safety snapshot contracts"
+  );
+});
+
 
 
 

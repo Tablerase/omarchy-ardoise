@@ -161,6 +161,9 @@ Rectangle {
     searchActive = false
     searchQuery = ""
     if (contextMenu) contextMenu.close()
+    if (root.barWidget && typeof root.barWidget.flushPendingCommit === "function") {
+      root.barWidget.flushPendingCommit()
+    }
     if (root.barWidget && typeof root.barWidget.refreshGitHistory === "function") {
       root.barWidget.refreshGitHistory(true)
     }

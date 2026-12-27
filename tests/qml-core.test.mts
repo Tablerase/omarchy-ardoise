@@ -1525,4 +1525,148 @@ ShellRoot {
       fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
     }
   });
+
+  test("Quickshell Core (no compositor): BarWidget auto-snapshots external atomic QuickAdd writes and flushes dirty startup repos", async (t) => {
+    const env = requireShellEnv(t);
+    if (!env) return;
+
+    const sandbox = createSandbox(env.commonsDir, env.uiDir);
+    try {
+      // Seed a pre-existing git repo with 4 committed tasks, then leave a 5th
+      // task uncommitted on disk before BarWidget mounts (exact 4-vs-5 scenario),
+      // and after startup flush simulate a 6th task written atomically via QuickAdd.
+      const baseTodos = [
+        { id: 1, title: "Task one", done: false, profile: "ardoise", createdAt: 1001 },
+        { id: 2, title: "Task two", done: false, profile: "ardoise", createdAt: 1002 },
+        { id: 3, title: "Task three", done: false, profile: "ardoise", createdAt: 1003 },
+        { id: 4, title: "Task four", done: false, profile: "ardoise", createdAt: 1004 }
+      ];
+      seedStore(sandbox.dataDir, baseTodos);
+
+      await spawnAsync("git", ["init", "-b", "main", sandbox.dataDir], { timeout: 10000 });
+      await spawnAsync("git", ["-C", sandbox.dataDir, "config", "user.name", "TestUser"], { timeout: 10000 });
+      await spawnAsync("git", ["-C", sandbox.dataDir, "config", "user.email", "test@example.com"], { timeout: 10000 });
+      await spawnAsync("git", ["-C", sandbox.dataDir, "config", "commit.gpgsign", "false"], { timeout: 10000 });
+      await spawnAsync("git", ["-C", sandbox.dataDir, "add", "todos.json", "todos-archive.json"], { timeout: 10000 });
+      await spawnAsync("git", ["-C", sandbox.dataDir, "commit", "-m", "[testbox] Initial 4 tasks (4 pending)"], { timeout: 10000 });
+
+      // Leave a 5th uncommitted task on disk before BarWidget mounts
+      const dirtyTodos = [
+        ...baseTodos,
+        { id: 5, title: "Uncommitted fifth task", done: false, profile: "ardoise", createdAt: 1005 }
+      ];
+      seedStore(sandbox.dataDir, dirtyTodos);
+
+      // Prepare payload for a 6th task that the harness will atomically rename into todos.json
+      const sixthStore = {
+        version: 1,
+        activeProfile: "ardoise",
+        profiles: ["personal", "work", "ardoise"],
+        todos: [
+          ...dirtyTodos,
+          { id: 6, title: "Secret QuickAdd task", done: false, profile: "ardoise", createdAt: 1006 }
+        ]
+      };
+      const sixthPayloadPath = path.join(sandbox.tmpDir, "sixth-store.json");
+      fs.writeFileSync(sixthPayloadPath, JSON.stringify(sixthStore, null, 2) + "\n", "utf8");
+
+      const harnessQml = `
+import QtQuick
+import Quickshell
+import Quickshell.Io
+import "plugin" as Plugin
+
+ShellRoot {
+    id: root
+
+    Plugin.BarWidget { id: barWidget }
+
+    Process {
+        id: atomicQuickAddProc
+        command: [
+            "bash", "-c",
+            'cp "$1" "$2.tmp" && mv -f "$2.tmp" "$2"',
+            "_",
+            ${JSON.stringify(sixthPayloadPath)},
+            barWidget.todoFilePath
+        ]
+    }
+
+    property int step: 0
+    property int waitedMs: 0
+
+    Timer {
+        interval: 40
+        running: true
+        repeat: true
+        onTriggered: {
+            root.waitedMs += interval
+            if (root.step === 0) {
+                // Wait for startup dirty snapshot flush (initial commit + startup flush = >= 2 commits, top pendingCount === 5)
+                var ready = barWidget._storeLoadedOk
+                    && barWidget._gitRepoInitialized
+                    && barWidget._startupSnapshotChecked
+                    && barWidget.pendingCount === 5
+                    && barWidget.gitSnapshots.length >= 2
+                    && barWidget.gitSnapshots[0].pendingCount === 5
+                if (!ready && root.waitedMs < 6000) return
+                console.log("[TEST] startupPending=" + barWidget.pendingCount)
+                console.log("[TEST] startupSnaps=" + barWidget.gitSnapshots.length)
+                console.log("[TEST] startupTopPending=" + (barWidget.gitSnapshots.length > 0 ? barWidget.gitSnapshots[0].pendingCount : -1))
+                root.step = 1
+                root.waitedMs = 0
+                atomicQuickAddProc.running = true
+                return
+            }
+            if (root.step === 1) {
+                // Wait for FileView watchChanges to reload the atomic QuickAdd write and arm autoCommitTimer
+                var detected = barWidget.pendingCount === 6 && barWidget.hasPendingCommit
+                if (!detected && root.waitedMs < 5000) return
+                console.log("[TEST] quickAddPending=" + barWidget.pendingCount)
+                console.log("[TEST] quickAddArmed=" + (barWidget.hasPendingCommit ? 1 : 0))
+                console.log("[TEST] quickAddAction=" + barWidget.lastCommitAction.replace(/\\s+/g, "_"))
+                barWidget.flushPendingCommit()
+                root.step = 2
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 2) {
+                var flushed = barWidget.gitSnapshots.length >= 3 && barWidget.gitSnapshots[0].pendingCount === 6
+                if (!flushed && root.waitedMs < 5000) return
+                console.log("[TEST] finalSnaps=" + barWidget.gitSnapshots.length)
+                console.log("[TEST] finalTopPending=" + (barWidget.gitSnapshots.length > 0 ? barWidget.gitSnapshots[0].pendingCount : -1))
+                console.log("[TEST] finalTopClean=" + (barWidget.gitSnapshots.length > 0 ? barWidget.gitSnapshots[0].cleanMessage.replace(/\\s+/g, "_") : "none"))
+                console.log("[TEST] done=1")
+                stop()
+                Qt.exit(0)
+            }
+        }
+    }
+}
+`;
+      const output = await runHarness(env.quickshellPath, sandbox, harnessQml);
+
+      assert.equal(pick(output, "done"), "1", "snapshot harness did not finish:\n" + output);
+      assert.equal(pick(output, "startupPending"), "5");
+      assert.equal(pick(output, "startupTopPending"), "5", "startup dirty flush must commit pre-existing 5th task:\n" + output);
+      assert.equal(pick(output, "quickAddPending"), "6", "BarWidget must reload externally atomically-written 6th task:\n" + output);
+      assert.equal(pick(output, "quickAddArmed"), "1", "external QuickAdd write must arm auto-commit timer:\n" + output);
+      assert.equal(pick(output, "quickAddAction"), "Add_#ardoise_task", "external QuickAdd write must infer semantic action without leaking title:\n" + output);
+      assert.equal(pick(output, "finalTopPending"), "6", "flushed snapshot must record all 6 pending tasks:\n" + output);
+      assert.equal(pick(output, "finalTopClean"), "Add_#ardoise_task");
+
+      // Verify tracked task stores are clean in git and HEAD:todos.json has all 6 tasks without title leakage in commit log
+      const statusRes = await spawnAsync("git", ["-C", sandbox.dataDir, "status", "--porcelain", "--", "todos.json", "todos-archive.json"], { timeout: 10000 });
+      assert.equal(statusRes.stdout.trim(), "", "Task store files must be clean in git after auto-snapshot");
+
+      const headShow = await spawnAsync("git", ["-C", sandbox.dataDir, "show", "HEAD:todos.json"], { timeout: 10000 });
+      assert.equal(headShow.status, 0);
+      assert.equal(JSON.parse(headShow.stdout).todos.length, 6, "HEAD:todos.json must contain all 6 tasks");
+
+      const logRes = await spawnAsync("git", ["-C", sandbox.dataDir, "log", "-n", "1", "--pretty=%s"], { timeout: 10000 });
+      assert.ok(!logRes.stdout.includes("Secret QuickAdd task"), "Commit message must never leak task title");
+    } finally {
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+    }
+  });
 });

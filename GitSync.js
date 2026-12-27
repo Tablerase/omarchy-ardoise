@@ -714,6 +714,253 @@ function extractDeletedTasksFromBatch(rawOutput, liveTasks, archivedTasks, trash
   return deletedList
 }
 
+/**
+ * Normalizes a task's reminders list without transient `notified` flags so
+ * substantive reminder edits can be distinguished from notification delivery.
+ * @param {any} task
+ * @returns {string}
+ */
+function _reminderScheduleSignature(task) {
+  if (!task || typeof task !== "object") return "[]"
+  if (Array.isArray(task.reminders) && task.reminders.length > 0) {
+    var out = []
+    for (var i = 0; i < task.reminders.length; i++) {
+      var r = task.reminders[i]
+      if (!r) continue
+      out.push({
+        id: r.id !== undefined ? String(r.id) : "",
+        time: r.time !== undefined ? String(r.time) : "",
+        label: r.label !== undefined ? String(r.label) : ""
+      })
+    }
+    return JSON.stringify(out)
+  }
+  return task.reminder ? JSON.stringify([{ time: String(task.reminder) }]) : "[]"
+}
+
+/**
+ * Extracts notification-delivery signature for a task so `Service.qml`
+ * marking reminders notified can be recognized cleanly.
+ * @param {any} task
+ * @returns {string}
+ */
+function _reminderNotifiedSignature(task) {
+  if (!task || typeof task !== "object") return ""
+  var flags = [Boolean(task.notified)]
+  if (Array.isArray(task.reminders)) {
+    for (var i = 0; i < task.reminders.length; i++) {
+      flags.push(Boolean(task.reminders[i] && task.reminders[i].notified))
+    }
+  }
+  return JSON.stringify(flags)
+}
+
+/**
+ * Builds a sanitized profile tag fragment for privacy-safe commit messages.
+ * @param {any} profile
+ * @returns {string}
+ */
+function _formatProfileFragment(profile) {
+  var p = (profile && String(profile).trim())
+    ? String(profile).trim().replace(/[^a-zA-Z0-9_-]/g, "")
+    : ""
+  return p ? ("#" + p + " ") : ""
+}
+
+/**
+ * Infers a privacy-safe semantic commit action message by diffing a previous
+ * normalized store against a newly loaded store (for external writes such as
+ * QuickAdd, Service reminder notifications, or external editor edits).
+ *
+ * Returns `null` when both stores are equivalent (no semantic change).
+ * Never includes task titles or notes in the returned message.
+ *
+ * @param {any} prevStore
+ * @param {any} nextStore
+ * @returns {string|null}
+ */
+function describeStoreChange(prevStore, nextStore) {
+  var prevTodos = (prevStore && Array.isArray(prevStore.todos)) ? prevStore.todos : []
+  var nextTodos = (nextStore && Array.isArray(nextStore.todos)) ? nextStore.todos : []
+
+  /** @type {Record<string, any>} */
+  var prevMap = Object.create(null)
+  for (var i = 0; i < prevTodos.length; i++) {
+    var pt = prevTodos[i]
+    if (pt && pt.id !== undefined) prevMap[String(pt.id)] = pt
+  }
+
+  /** @type {Record<string, any>} */
+  var nextMap = Object.create(null)
+  for (var j = 0; j < nextTodos.length; j++) {
+    var nt = nextTodos[j]
+    if (nt && nt.id !== undefined) nextMap[String(nt.id)] = nt
+  }
+
+  /** @type {any[]} */
+  var added = []
+  /** @type {any[]} */
+  var removed = []
+  /** @type {any[]} */
+  var completed = []
+  /** @type {any[]} */
+  var reopened = []
+  /** @type {any[]} */
+  var modified = []
+  var notifiedOnlyCount = 0
+
+  for (var ni = 0; ni < nextTodos.length; ni++) {
+    var cur = nextTodos[ni]
+    if (!cur || cur.id === undefined) continue
+    var key = String(cur.id)
+    var old = prevMap[key]
+    if (!old) {
+      added.push(cur)
+      continue
+    }
+    var oldDone = Boolean(old.done)
+    var curDone = Boolean(cur.done)
+    if (!oldDone && curDone) {
+      completed.push(cur)
+      continue
+    }
+    if (oldDone && !curDone) {
+      reopened.push(cur)
+      continue
+    }
+    var substantiveChanged =
+      String(old.title || "") !== String(cur.title || "") ||
+      String(old.description || "") !== String(cur.description || "") ||
+      String(old.profile || "") !== String(cur.profile || "") ||
+      String(old.dueDate || "") !== String(cur.dueDate || "") ||
+      String(old.repo || "") !== String(cur.repo || "") ||
+      JSON.stringify(old.tags || []) !== JSON.stringify(cur.tags || []) ||
+      JSON.stringify(old.location || null) !== JSON.stringify(cur.location || null) ||
+      JSON.stringify(old.subtasks || []) !== JSON.stringify(cur.subtasks || []) ||
+      _reminderScheduleSignature(old) !== _reminderScheduleSignature(cur)
+
+    if (substantiveChanged) {
+      modified.push(cur)
+    } else if (_reminderNotifiedSignature(old) !== _reminderNotifiedSignature(cur)) {
+      notifiedOnlyCount++
+    }
+  }
+
+  for (var pi = 0; pi < prevTodos.length; pi++) {
+    var prev = prevTodos[pi]
+    if (!prev || prev.id === undefined) continue
+    if (!nextMap[String(prev.id)]) {
+      removed.push(prev)
+    }
+  }
+
+  var totalTaskChanges = added.length + removed.length + completed.length + reopened.length + modified.length
+  if (totalTaskChanges > 0) {
+    if (added.length === totalTaskChanges) {
+      return added.length === 1
+        ? ("Add " + _formatProfileFragment(added[0].profile) + "task")
+        : ("Add " + added.length + " tasks")
+    }
+    if (removed.length === totalTaskChanges) {
+      return removed.length === 1
+        ? ("Delete " + _formatProfileFragment(removed[0].profile) + "task")
+        : ("Delete " + removed.length + " tasks")
+    }
+    if (completed.length === totalTaskChanges) {
+      return completed.length === 1
+        ? ("Complete " + _formatProfileFragment(completed[0].profile) + "task")
+        : ("Complete " + completed.length + " tasks")
+    }
+    if (reopened.length === totalTaskChanges) {
+      return reopened.length === 1
+        ? ("Reopen " + _formatProfileFragment(reopened[0].profile) + "task")
+        : ("Reopen " + reopened.length + " tasks")
+    }
+    if (modified.length === totalTaskChanges) {
+      return modified.length === 1
+        ? ("Update " + _formatProfileFragment(modified[0].profile) + "task")
+        : ("Update " + modified.length + " tasks")
+    }
+    return "Update tasks"
+  }
+
+  if (notifiedOnlyCount > 0) {
+    return "Mark reminder notified"
+  }
+
+  // Profile icon changes
+  var prevIcons = (prevStore && prevStore.profileIcons && typeof prevStore.profileIcons === "object") ? prevStore.profileIcons : {}
+  var nextIcons = (nextStore && nextStore.profileIcons && typeof nextStore.profileIcons === "object") ? nextStore.profileIcons : {}
+  /** @type {Record<string, boolean>} */
+  var iconKeysMap = Object.create(null)
+  var pIconKeys = Object.keys(prevIcons)
+  var nIconKeys = Object.keys(nextIcons)
+  for (var ik1 = 0; ik1 < pIconKeys.length; ik1++) iconKeysMap[pIconKeys[ik1]] = true
+  for (var ik2 = 0; ik2 < nIconKeys.length; ik2++) iconKeysMap[nIconKeys[ik2]] = true
+  var allIconKeys = Object.keys(iconKeysMap)
+  /** @type {string[]} */
+  var changedIconKeys = []
+  for (var cik = 0; cik < allIconKeys.length; cik++) {
+    var k = allIconKeys[cik]
+    if (String(prevIcons[k] || "") !== String(nextIcons[k] || "")) {
+      changedIconKeys.push(k)
+    }
+  }
+  if (changedIconKeys.length === 1) {
+    var iconProf = String(changedIconKeys[0]).trim().replace(/[^a-zA-Z0-9_-]/g, "")
+    var hasGlyph = Boolean(nextIcons[changedIconKeys[0]] && String(nextIcons[changedIconKeys[0]]).trim())
+    if (iconProf) {
+      return hasGlyph ? ("Set icon for #" + iconProf) : ("Reset icon for #" + iconProf)
+    }
+    return "Update profile icons"
+  }
+  if (changedIconKeys.length > 1) {
+    return "Update profile icons"
+  }
+
+  // Profile list changes
+  var prevProfs = (prevStore && Array.isArray(prevStore.profiles)) ? prevStore.profiles : []
+  var nextProfs = (nextStore && Array.isArray(nextStore.profiles)) ? nextStore.profiles : []
+  /** @type {string[]} */
+  var addedProfs = []
+  /** @type {string[]} */
+  var removedProfs = []
+  for (var np = 0; np < nextProfs.length; np++) {
+    if (prevProfs.indexOf(nextProfs[np]) === -1) addedProfs.push(String(nextProfs[np]))
+  }
+  for (var pp = 0; pp < prevProfs.length; pp++) {
+    if (nextProfs.indexOf(prevProfs[pp]) === -1) removedProfs.push(String(prevProfs[pp]))
+  }
+  if (addedProfs.length === 1 && removedProfs.length === 0) {
+    var ap = addedProfs[0].trim().replace(/[^a-zA-Z0-9_-]/g, "")
+    return ap ? ("Add profile: " + ap) : "Update profiles"
+  }
+  if (removedProfs.length === 1 && addedProfs.length === 0) {
+    var rp = removedProfs[0].trim().replace(/[^a-zA-Z0-9_-]/g, "")
+    return rp ? ("Remove profile: " + rp) : "Update profiles"
+  }
+  if (addedProfs.length > 0 || removedProfs.length > 0) {
+    return "Update profiles"
+  }
+
+  // Active profile switch
+  var prevActive = prevStore && prevStore.activeProfile ? String(prevStore.activeProfile) : ""
+  var nextActive = nextStore && nextStore.activeProfile ? String(nextStore.activeProfile) : ""
+  if (prevActive !== nextActive && nextActive) {
+    var actClean = nextActive.trim().replace(/[^a-zA-Z0-9_-]/g, "")
+    return actClean ? ("Switch profile: " + actClean) : "Update tasks"
+  }
+
+  // Release highlights acknowledgment
+  var prevRel = prevStore && prevStore.lastSeenRelease ? String(prevStore.lastSeenRelease) : ""
+  var nextRel = nextStore && nextStore.lastSeenRelease ? String(nextStore.lastSeenRelease) : ""
+  if (prevRel !== nextRel) {
+    return "Acknowledge release highlights"
+  }
+
+  return null
+}
+
 if (typeof module !== "undefined" && module.exports) {
   module.exports = {
     extractDeviceName,
@@ -721,6 +968,7 @@ if (typeof module !== "undefined" && module.exports) {
     extractPendingCount,
     parseGitLog,
     buildCommitMessage,
+    describeStoreChange,
     formatRelativeTime,
     isValidRemoteUrl,
     filterSnapshots,
