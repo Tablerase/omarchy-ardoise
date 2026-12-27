@@ -17,15 +17,15 @@ jobs:
     name: Lint, Typecheck & Test (Arch Linux)
     runs-on: ubuntu-latest
     container:
-      image: archlinux:latest
+      image: archlinux:base-20260927.0.600689
     steps:
       - name: Configure Qt6 PATH
         run: echo "/usr/lib/qt6/bin" >> "$GITHUB_PATH"
 
       - name: Install Dependencies
         run: |
-          echo 'Server = https://archive.archlinux.org/repos/2026/09/25/$repo/os/$arch' > /etc/pacman.d/mirrorlist
-          pacman -Sy --noconfirm git quickshell qt6-declarative bun nodejs npm jq lua
+          echo 'Server = https://archive.archlinux.org/repos/2026/09/27/$repo/os/$arch' > /etc/pacman.d/mirrorlist
+          pacman -Syu --noconfirm git quickshell qt6-declarative bun nodejs npm jq lua
 
       - name: Checkout Code
         uses: actions/checkout@v7
