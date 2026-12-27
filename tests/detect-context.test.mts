@@ -1,20 +1,32 @@
-import test from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import os from "node:os";
 import { execSync } from "node:child_process";
+import { findOnPath, spawnAsync } from "./helpers/qml-test-utils.mts";
 
 const PROJECT_ROOT = path.resolve(import.meta.dirname, "..");
 const DETECT_SCRIPT = path.join(PROJECT_ROOT, "tools", "detect-context.sh");
 
 function canExec(cmd: string): boolean {
-  try {
-    execSync(`command -v ${cmd}`, { stdio: "ignore" });
-    return true;
-  } catch {
-    return false;
+  return findOnPath(cmd) !== null;
+}
+
+async function execBashAsync(cmd: string, env?: NodeJS.ProcessEnv): Promise<string> {
+  const res = await spawnAsync("bash", ["-c", cmd], { env: env ?? process.env, timeout: 15000 });
+  if (res.status !== 0) {
+    throw new Error(`bash exited ${res.status}: ${res.stderr || res.stdout}`);
+  }
+  return res.stdout;
+}
+
+async function initGitRepoAsync(dir: string, remoteUrl?: string): Promise<void> {
+  fs.mkdirSync(dir, { recursive: true });
+  await spawnAsync("git", ["init", "-q"], { cwd: dir });
+  if (remoteUrl) {
+    await spawnAsync("git", ["remote", "add", "origin", remoteUrl], { cwd: dir });
   }
 }
 
@@ -164,27 +176,27 @@ test("Herdr Engine: CLI JSON structure & socket contract", () => {
 // -----------------------------------------------------------------------------
 // 4. Tmux Contract Tests
 // -----------------------------------------------------------------------------
-test("Tmux Engine: display-message format contract", () => {
+test("Tmux Engine: display-message format contract", async () => {
   if (canExec("tmux")) {
     try {
       // Check tmux version output
-      const tmuxVersion = execSync("tmux -V", { encoding: "utf8" }).trim();
+      const tmuxVersion = (await spawnAsync("tmux", ["-V"])).stdout.trim();
       assert.ok(tmuxVersion.startsWith("tmux"), "tmux must report its version");
 
-      // Test temporary detached session creation, format querying, and cleanup
-      const testSession = `ardoise-test-${Date.now()}`;
+      // Use an isolated tmux socket + empty config so tests never load ~/.tmux.conf
+      // plugins or touch the user's live tmux server.
+      const socketName = `ardoise-test-${process.pid}-${Date.now()}`;
+      const testSession = "ardoise-session";
       const testDir = os.tmpdir();
       try {
-        execSync(`tmux new-session -d -s "${testSession}" -c "${testDir}"`, { stdio: "ignore" });
-        const cwd = execSync(`tmux display-message -t "${testSession}" -p -F "#{pane_current_path}"`, {
-          encoding: "utf8",
-        })
-          .replace(/\r/g, "")
-          .trim();
+        const created = await spawnAsync("tmux", ["-f", "/dev/null", "-L", socketName, "new-session", "-d", "-s", testSession, "-c", testDir]);
+        if (created.status !== 0) return;
+        const msg = await spawnAsync("tmux", ["-L", socketName, "display-message", "-t", testSession, "-p", "-F", "#{pane_current_path}"]);
+        const cwd = msg.stdout.replace(/\r/g, "").trim();
         assert.strictEqual(fs.realpathSync(cwd), fs.realpathSync(testDir), "tmux pane_current_path must match session directory");
       } finally {
         try {
-          execSync(`tmux kill-session -t "${testSession}"`, { stdio: "ignore" });
+          await spawnAsync("tmux", ["-L", socketName, "kill-server"]);
         } catch {
           // Ignored
         }
@@ -264,11 +276,13 @@ test("Omarchy Priority 0: Default editor file reading & dispatch priority", () =
 });
 
 // -----------------------------------------------------------------------------
-// 7. detect-context.sh End-to-End JSON Schema Validation
+// 7-21. Concurrent End-to-End detect-context.sh Tests
 // -----------------------------------------------------------------------------
-test("detect-context.sh: Script execution & JSON output schema", () => {
+describe("detect-context.sh end-to-end", { concurrency: 4 }, () => {
+test("detect-context.sh: Script execution & JSON output schema", async () => {
   try {
-    const rawOutput = execSync(`"${DETECT_SCRIPT}"`, { encoding: "utf8" }).trim();
+    const res = await spawnAsync(DETECT_SCRIPT, [], { timeout: 15000 });
+    const rawOutput = res.stdout.trim();
     const parsed = JSON.parse(rawOutput);
     if (parsed !== null) {
       assert.ok(typeof parsed === "object", "Output must be a JSON object");
@@ -292,7 +306,7 @@ test("detect-context.sh: Script execution & JSON output schema", () => {
 // -----------------------------------------------------------------------------
 // 8. Active Window Precedence: Focused Zed vs Background VS Code
 // -----------------------------------------------------------------------------
-test("Active Window Precedence: Focused Zed resolves Zed workspace over background VS Code", () => {
+test("Active Window Precedence: Focused Zed resolves Zed workspace over background VS Code", async () => {
   if (!canExec("sqlite3") || !canExec("jq") || !canExec("bash")) {
     return;
   }
@@ -322,13 +336,14 @@ test("Active Window Precedence: Focused Zed resolves Zed workspace over backgrou
     const zedDir = path.join(tmpDir, ".local/share/zed/db/0-stable");
     fs.mkdirSync(zedDir, { recursive: true });
     const zedDb = path.join(zedDir, "db.sqlite");
-    execSync(
-      `sqlite3 "${zedDb}" "CREATE TABLE workspaces (workspace_id INTEGER PRIMARY KEY, paths TEXT, timestamp TEXT DEFAULT CURRENT_TIMESTAMP); INSERT INTO workspaces (paths) VALUES ('${zedWs}');"`
-    );
+    await spawnAsync("sqlite3", [
+      zedDb,
+      `CREATE TABLE workspaces (workspace_id INTEGER PRIMARY KEY, paths TEXT, timestamp TEXT DEFAULT CURRENT_TIMESTAMP); INSERT INTO workspaces (paths) VALUES ('${zedWs}');`
+    ]);
 
     // Simulate active window being Zed while VS Code is present in background
     const simCmd = `HOME="${tmpDir}" bash -c 'code=$(sed "s/win_class=\\$(echo.*)/win_class=\\"dev.zed.zed\\"/; s/is_terminal_win=true/is_terminal_win=false/" "${DETECT_SCRIPT}"); bash -c "$code"'`;
-    const out = execSync(simCmd, { encoding: "utf8" }).trim();
+    const out = (await execBashAsync(simCmd)).trim();
     const res = JSON.parse(out);
 
     assert.ok(res && res.localPath, "Zed workspace must resolve to a valid localPath");
@@ -348,7 +363,7 @@ test("Active Window Precedence: Focused Zed resolves Zed workspace over backgrou
 // -----------------------------------------------------------------------------
 // 9. Active Window Precedence: Focused VS Code resolves VS Code workspace
 // -----------------------------------------------------------------------------
-test("Active Window Precedence: Focused VS Code resolves VS Code workspace", () => {
+test("Active Window Precedence: Focused VS Code resolves VS Code workspace", async () => {
   if (!canExec("jq") || !canExec("bash")) {
     return;
   }
@@ -372,7 +387,7 @@ test("Active Window Precedence: Focused VS Code resolves VS Code workspace", () 
     );
 
     const simCmd = `HOME="${tmpDir}" bash -c 'code=$(sed "s/win_class=\\$(echo.*)/win_class=\\"code\\"/; s/is_terminal_win=true/is_terminal_win=false/" "${DETECT_SCRIPT}"); bash -c "$code"'`;
-    const out = execSync(simCmd, { encoding: "utf8" }).trim();
+    const out = (await execBashAsync(simCmd)).trim();
     const res = JSON.parse(out);
 
     assert.ok(res && res.localPath, "VS Code must resolve to a valid localPath");
@@ -388,30 +403,35 @@ test("Active Window Precedence: Focused VS Code resolves VS Code workspace", () 
 // -----------------------------------------------------------------------------
 // 10. Focused Window Isolation: Non-dev apps (Discord, Browser, Obsidian) yield null
 // -----------------------------------------------------------------------------
-test("Focused Window Isolation: Non-development focused windows (Discord, Chromium, Obsidian) return null", () => {
+test("Focused Window Isolation: Non-development focused windows (Discord, Chromium, Obsidian) return null", async () => {
   const nonDevApps = ["discord", "chromium", "md.obsidian.obsidian", "spotify", "slack"];
-  for (const app of nonDevApps) {
-    try {
-      const simCmd = `bash -c 'code=$(sed "s/win_class=\\$(echo.*)/win_class=\\"${app}\\"/; s/is_terminal_win=true/is_terminal_win=false/" "${DETECT_SCRIPT}"); bash -c "$code"'`;
-      const out = execSync(simCmd, { encoding: "utf8" }).trim();
-      assert.strictEqual(
-        out,
-        "null",
-        `Focused app '${app}' must output null to prevent attaching unrelated background project locations`
+  await Promise.all(
+    nonDevApps.map(async (app) => {
+      await withMockHerdrEnv(
+        {
+          activeWindow: { class: app, title: app, tags: [] },
+          createSocket: false,
+        },
+        async ({ runDetect }) => {
+          const res = await runDetect();
+          assert.strictEqual(
+            res,
+            null,
+            `Focused app '${app}' must output null to prevent attaching unrelated background project locations`
+          );
+        }
       );
-    } catch {
-      // Execution restricted
-    }
-  }
+    })
+  );
 });
 
 // -----------------------------------------------------------------------------
 // 11. Focused Terminal Resolution: Ghostty / Kitty resolves terminal workspace
 // -----------------------------------------------------------------------------
-test("Focused Terminal Resolution: Terminal window resolves active terminal workspace", () => {
+test("Focused Terminal Resolution: Terminal window resolves active terminal workspace", async () => {
   try {
     const simCmd = `bash -c 'code=$(sed "s/win_class=\\$(echo.*)/win_class=\\"com.mitchellh.ghostty\\"/; s/is_terminal_win=false/is_terminal_win=true/" "${DETECT_SCRIPT}"); bash -c "$code"'`;
-    const out = execSync(simCmd, { encoding: "utf8" }).trim();
+    const out = (await execBashAsync(simCmd)).trim();
     const res = JSON.parse(out);
     if (res && res.localPath) {
       const repoName = path.basename(PROJECT_ROOT);
@@ -428,21 +448,59 @@ test("Focused Terminal Resolution: Terminal window resolves active terminal work
 // -----------------------------------------------------------------------------
 // 12. Privacy & Data Minimization: Sensitive directories yield null
 // -----------------------------------------------------------------------------
-test("Privacy & Data Minimization: Sensitive directories yield null", () => {
-  const sensitiveDirs = ["~/.ssh", "~/.gnupg", "~/.aws", "~/.password-store", "~/.docker", "~/.kube", "~/.netrc", "/etc", "/tmp"];
-  for (const sDir of sensitiveDirs) {
-    try {
-      const simCmd = `bash -c 'code=$(sed "s|^dir=.*|dir=\\"${sDir}\\"|; s|win_class=.*|win_class=\\"com.mitchellh.ghostty\\"|; s|is_terminal_win=.*|is_terminal_win=true|" "${DETECT_SCRIPT}"); bash -c "$code"'`;
-      const out = execSync(simCmd, { encoding: "utf8" }).trim();
-      assert.strictEqual(
-        out,
-        "null",
-        `Sensitive directory '${sDir}' must resolve to null to prevent private directory path extraction`
+test("Privacy & Data Minimization: Sensitive directories yield null", async () => {
+  if (!canExec("jq") || !canExec("bash")) return;
+
+  // Test real existing sensitive paths (both $HOME-scoped and system dirs)
+  // through detect-context.sh's privacy filter in parallel, without live hyprctl calls.
+  const sensitiveSpecs = [
+    { label: "~/.ssh", rel: ".ssh" },
+    { label: "~/.gnupg", rel: ".gnupg" },
+    { label: "~/.aws", rel: ".aws" },
+    { label: "~/.password-store", rel: ".password-store" },
+    { label: "~/.docker", rel: ".docker" },
+    { label: "~/.kube", rel: ".kube" },
+    { label: "~/.netrc", rel: ".netrc" },
+    { label: "/etc", abs: "/etc" },
+    { label: "/tmp", abs: "/tmp" },
+  ];
+
+  await Promise.all(
+    sensitiveSpecs.map(async (spec) => {
+      await withMockHerdrEnv(
+        {
+          activeWindow: { class: "org.omarchy.herdr", title: "herdr", tags: ["terminal*"] },
+          setupHome: (homeDir) => {
+            if (spec.rel) {
+              fs.mkdirSync(path.join(homeDir, spec.rel), { recursive: true });
+            }
+          },
+          paneCurrent: (homeDir) => {
+            const target = spec.abs ?? path.join(homeDir, spec.rel!);
+            return {
+              result: {
+                pane: {
+                  pane_id: "w1:p1",
+                  workspace_id: "w1",
+                  cwd: target,
+                  foreground_cwd: target,
+                  focused: true,
+                },
+              },
+            };
+          },
+        },
+        async ({ runDetect }) => {
+          const res = await runDetect();
+          assert.strictEqual(
+            res,
+            null,
+            `Sensitive directory '${spec.label}' must resolve to null to prevent private directory path extraction`
+          );
+        }
       );
-    } catch {
-      // Execution restricted
-    }
-  }
+    })
+  );
 });
 
 // -----------------------------------------------------------------------------
@@ -452,7 +510,7 @@ async function withMockHerdrEnv(
   opts: {
     activeWindow: Record<string, unknown>;
     clients?: Array<Record<string, unknown>>;
-    paneCurrent?: Record<string, unknown>;
+    paneCurrent?: Record<string, unknown> | ((homeDir: string) => Record<string, unknown>);
     processInfo?: Record<string, unknown>;
     workspaceGet?: Record<string, unknown>;
     herdrRespectsEnv?: boolean;
@@ -460,7 +518,7 @@ async function withMockHerdrEnv(
     setupHome?: (homeDir: string) => void;
     createSocket?: boolean;
   },
-  fn: (ctx: { homeDir: string; runDetect: () => any }) => void
+  fn: (ctx: { homeDir: string; runDetect: () => Promise<any> }) => Promise<void> | void
 ): Promise<void> {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-herdr-test-"));
   const binDir = path.join(tmpDir, "bin");
@@ -482,6 +540,9 @@ async function withMockHerdrEnv(
     if (opts.setupHome) {
       opts.setupHome(tmpDir);
     }
+
+    const resolvedPaneCurrent =
+      typeof opts.paneCurrent === "function" ? opts.paneCurrent(tmpDir) : (opts.paneCurrent ?? {});
 
     const hyprctlScript = `#!/usr/bin/env bash
 if [ "$1" = "activewindow" ]; then
@@ -507,7 +568,7 @@ if [ "$1" = "pane" ] && [ "$2" = "current" ]; then
       : ""
   }
   cat <<'JSON'
-${JSON.stringify(opts.paneCurrent ?? {})}
+${JSON.stringify(resolvedPaneCurrent)}
 JSON
 elif [ "$1" = "pane" ] && [ "$2" = "process-info" ]; then
   cat <<'JSON'
@@ -521,31 +582,26 @@ fi
 `;
     fs.writeFileSync(path.join(binDir, "herdr"), herdrScript, { mode: 0o755 });
 
-    const runDetect = () => {
+    const runDetect = async () => {
       const env: NodeJS.ProcessEnv = {
         ...process.env,
         HOME: tmpDir,
         PATH: `${binDir}:${process.env.PATH ?? "/usr/bin:/bin"}`,
         ...(opts.extraEnv ?? {}),
       };
-      const out = execSync(`"${DETECT_SCRIPT}"`, { encoding: "utf8", env }).trim();
-      return JSON.parse(out);
+      const res = await spawnAsync(DETECT_SCRIPT, [], { env, timeout: 15000 });
+      if (res.status !== 0) {
+        throw new Error(`detect-context.sh exited ${res.status}: ${res.stderr || res.stdout}`);
+      }
+      return JSON.parse(res.stdout.trim());
     };
 
-    fn({ homeDir: tmpDir, runDetect });
+    await fn({ homeDir: tmpDir, runDetect });
   } finally {
     if (server) {
       await new Promise<void>((resolve) => server!.close(() => resolve()));
     }
     fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-}
-
-function initGitRepo(dir: string, remoteUrl?: string): void {
-  fs.mkdirSync(dir, { recursive: true });
-  execSync("git init -q", { cwd: dir });
-  if (remoteUrl) {
-    execSync(`git remote add origin "${remoteUrl}"`, { cwd: dir });
   }
 }
 
@@ -558,36 +614,38 @@ test("Herdr Window Recognition: org.omarchy.herdr, herdr-app, and herdr resolve 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-herdr-proj-"));
   try {
     const repoDir = path.join(tmpDir, "my-project");
-    initGitRepo(repoDir, "git@github.com:Tablerase/my-project.git");
+    await initGitRepoAsync(repoDir, "git@github.com:Tablerase/my-project.git");
 
-    for (const cls of ["org.omarchy.herdr", "herdr-app", "herdr"]) {
-      await withMockHerdrEnv(
-        {
-          activeWindow: {
-            class: cls,
-            title: "omarchy: my-project",
-            tags: ["omarchy-titlebar*", "terminal*", "transparent-window*"],
-          },
-          paneCurrent: {
-            result: {
-              pane: {
-                pane_id: "w1:p1",
-                workspace_id: "w1",
-                cwd: repoDir,
-                foreground_cwd: repoDir,
-                focused: true,
+    await Promise.all(
+      ["org.omarchy.herdr", "herdr-app", "herdr"].map((cls) =>
+        withMockHerdrEnv(
+          {
+            activeWindow: {
+              class: cls,
+              title: "omarchy: my-project",
+              tags: ["omarchy-titlebar*", "terminal*", "transparent-window*"],
+            },
+            paneCurrent: {
+              result: {
+                pane: {
+                  pane_id: "w1:p1",
+                  workspace_id: "w1",
+                  cwd: repoDir,
+                  foreground_cwd: repoDir,
+                  focused: true,
+                },
               },
             },
           },
-        },
-        ({ runDetect }) => {
-          const res = runDetect();
-          assert.ok(res && res.localPath, `Window class '${cls}' must resolve workspace`);
-          assert.strictEqual(res.repoName, "my-project");
-          assert.strictEqual(res.repo, "Tablerase/my-project");
-        }
-      );
-    }
+          async ({ runDetect }) => {
+            const res = await runDetect();
+            assert.ok(res && res.localPath, `Window class '${cls}' must resolve workspace`);
+            assert.strictEqual(res.repoName, "my-project");
+            assert.strictEqual(res.repo, "Tablerase/my-project");
+          }
+        )
+      )
+    );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -602,7 +660,7 @@ test("Overlay Fallback: org.quickshell active window falls back to org.omarchy.h
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-overlay-proj-"));
   try {
     const repoDir = path.join(tmpDir, "overlay-repo");
-    initGitRepo(repoDir, "https://github.com/Tablerase/overlay-repo.git");
+    await initGitRepoAsync(repoDir, "https://github.com/Tablerase/overlay-repo.git");
 
     await withMockHerdrEnv(
       {
@@ -624,8 +682,8 @@ test("Overlay Fallback: org.quickshell active window falls back to org.omarchy.h
           },
         },
       },
-      ({ runDetect }) => {
-        const res = runDetect();
+      async ({ runDetect }) => {
+        const res = await runDetect();
         assert.ok(res && res.localPath, "Fallback from org.quickshell must land on org.omarchy.herdr");
         assert.strictEqual(res.repoName, "overlay-repo");
         assert.strictEqual(res.repo, "Tablerase/overlay-repo");
@@ -645,7 +703,7 @@ test("Herdr Env Hygiene: inherited HERDR_PANE_ID/HERDR_ENV must not override foc
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-herdr-env-"));
   try {
     const focusedRepo = path.join(tmpDir, "focused-repo");
-    initGitRepo(focusedRepo, "git@github.com:Tablerase/focused-repo.git");
+    await initGitRepoAsync(focusedRepo, "git@github.com:Tablerase/focused-repo.git");
 
     await withMockHerdrEnv(
       {
@@ -669,8 +727,8 @@ test("Herdr Env Hygiene: inherited HERDR_PANE_ID/HERDR_ENV must not override foc
           },
         },
       },
-      ({ runDetect }) => {
-        const res = runDetect();
+      async ({ runDetect }) => {
+        const res = await runDetect();
         assert.ok(res && res.localPath, "Must resolve focused pane rather than stale HERDR_PANE_ID");
         assert.strictEqual(res.repoName, "focused-repo");
       }
@@ -689,7 +747,7 @@ test("Neovim in Herdr: detects nvim :cd workspace via foreground_cwd and process
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-nvim-herdr-"));
   try {
     const nvimRepo = path.join(tmpDir, "nvim-cd-repo");
-    initGitRepo(nvimRepo, "git@github.com:Tablerase/nvim-cd-repo.git");
+    await initGitRepoAsync(nvimRepo, "git@github.com:Tablerase/nvim-cd-repo.git");
 
     await withMockHerdrEnv(
       {
@@ -722,8 +780,8 @@ test("Neovim in Herdr: detects nvim :cd workspace via foreground_cwd and process
           },
         },
       },
-      ({ runDetect }) => {
-        const res = runDetect();
+      async ({ runDetect }) => {
+        const res = await runDetect();
         assert.ok(res && res.localPath, "Must resolve nvim foreground workspace even when shell cwd is stale");
         assert.strictEqual(res.repoName, "nvim-cd-repo");
         assert.strictEqual(res.repo, "Tablerase/nvim-cd-repo");
@@ -746,130 +804,132 @@ test("Neovim in Herdr: resolves CLI path argument from $HOME and non-git parent 
     const subRepo = path.join(parentDir, "portfolio");
     const srcDir = path.join(subRepo, "src");
     fs.mkdirSync(srcDir, { recursive: true });
-    initGitRepo(subRepo, "git@github.com:Tablerase/portfolio.git");
+    await initGitRepoAsync(subRepo, "git@github.com:Tablerase/portfolio.git");
     const filePath = path.join(srcDir, "App.tsx");
     fs.writeFileSync(filePath, "export {};\n", "utf8");
 
-    // Case A: nvim launched from $HOME with file path and flags
-    await withMockHerdrEnv(
-      {
-        activeWindow: { class: "org.omarchy.herdr", title: "herdr", tags: ["terminal*"] },
-        paneCurrent: {
-          result: {
-            pane: {
-              pane_id: "w4:p1",
-              workspace_id: "w4",
-              cwd: "",
-              foreground_cwd: "",
-              focused: true,
+    await Promise.all([
+      // Case A: nvim launched from $HOME with file path and flags
+      withMockHerdrEnv(
+        {
+          activeWindow: { class: "org.omarchy.herdr", title: "herdr", tags: ["terminal*"] },
+          paneCurrent: {
+            result: {
+              pane: {
+                pane_id: "w4:p1",
+                workspace_id: "w4",
+                cwd: "",
+                foreground_cwd: "",
+                focused: true,
+              },
+            },
+          },
+          processInfo: {
+            result: {
+              process_info: {
+                pane_id: "w4:p1",
+                foreground_process_group_id: 999992,
+                foreground_processes: [
+                  {
+                    pid: 999992,
+                    name: "nvim",
+                    argv: ["nvim", "-u", "NONE", filePath],
+                    cwd: "",
+                  },
+                ],
+              },
             },
           },
         },
-        processInfo: {
-          result: {
-            process_info: {
-              pane_id: "w4:p1",
-              foreground_process_group_id: 999992,
-              foreground_processes: [
-                {
-                  pid: 999992,
-                  name: "nvim",
-                  argv: ["nvim", "-u", "NONE", filePath],
-                  cwd: "",
-                },
-              ],
-            },
-          },
-        },
-      },
-      ({ runDetect }) => {
-        const res = runDetect();
-        assert.ok(res && res.localPath, "Must resolve repo from nvim CLI file argument");
-        assert.strictEqual(res.repoName, "portfolio");
-        assert.strictEqual(res.repo, "Tablerase/portfolio");
-        assert.strictEqual(res.subpath, "src");
-      }
-    );
+        async ({ runDetect }) => {
+          const res = await runDetect();
+          assert.ok(res && res.localPath, "Must resolve repo from nvim CLI file argument");
+          assert.strictEqual(res.repoName, "portfolio");
+          assert.strictEqual(res.repo, "Tablerase/portfolio");
+          assert.strictEqual(res.subpath, "src");
+        }
+      ),
 
-    // Case B: nvim launched from non-git parent directory with relative path into sub-repo
-    await withMockHerdrEnv(
-      {
-        activeWindow: { class: "org.omarchy.herdr", title: "herdr", tags: ["terminal*"] },
-        paneCurrent: {
-          result: {
-            pane: {
-              pane_id: "w4:p2",
-              workspace_id: "w4",
-              cwd: parentDir,
-              foreground_cwd: parentDir,
-              focused: true,
+      // Case B: nvim launched from non-git parent directory with relative path into sub-repo
+      withMockHerdrEnv(
+        {
+          activeWindow: { class: "org.omarchy.herdr", title: "herdr", tags: ["terminal*"] },
+          paneCurrent: {
+            result: {
+              pane: {
+                pane_id: "w4:p2",
+                workspace_id: "w4",
+                cwd: parentDir,
+                foreground_cwd: parentDir,
+                focused: true,
+              },
+            },
+          },
+          processInfo: {
+            result: {
+              process_info: {
+                pane_id: "w4:p2",
+                foreground_process_group_id: 999993,
+                foreground_processes: [
+                  {
+                    pid: 999993,
+                    name: "nvim",
+                    argv: ["nvim", "portfolio/src/App.tsx"],
+                    cwd: parentDir,
+                  },
+                ],
+              },
             },
           },
         },
-        processInfo: {
-          result: {
-            process_info: {
-              pane_id: "w4:p2",
-              foreground_process_group_id: 999993,
-              foreground_processes: [
-                {
-                  pid: 999993,
-                  name: "nvim",
-                  argv: ["nvim", "portfolio/src/App.tsx"],
-                  cwd: parentDir,
-                },
-              ],
-            },
-          },
-        },
-      },
-      ({ runDetect }) => {
-        const res = runDetect();
-        assert.ok(res && res.localPath, "Must upgrade non-git parent dir to git repo from nvim relative arg");
-        assert.strictEqual(res.repoName, "portfolio");
-        assert.strictEqual(res.subpath, "src");
-      }
-    );
+        async ({ runDetect }) => {
+          const res = await runDetect();
+          assert.ok(res && res.localPath, "Must upgrade non-git parent dir to git repo from nvim relative arg");
+          assert.strictEqual(res.repoName, "portfolio");
+          assert.strictEqual(res.subpath, "src");
+        }
+      ),
 
-    // Case C: nvim already inside git repo with nested file arg preserves repo root (no extra subpath)
-    await withMockHerdrEnv(
-      {
-        activeWindow: { class: "org.omarchy.herdr", title: "herdr", tags: ["terminal*"] },
-        paneCurrent: {
-          result: {
-            pane: {
-              pane_id: "w4:p3",
-              workspace_id: "w4",
-              cwd: subRepo,
-              foreground_cwd: subRepo,
-              focused: true,
+      // Case C: nvim already inside git repo with nested file arg preserves repo root (no extra subpath)
+      withMockHerdrEnv(
+        {
+          activeWindow: { class: "org.omarchy.herdr", title: "herdr", tags: ["terminal*"] },
+          paneCurrent: {
+            result: {
+              pane: {
+                pane_id: "w4:p3",
+                workspace_id: "w4",
+                cwd: subRepo,
+                foreground_cwd: subRepo,
+                focused: true,
+              },
+            },
+          },
+          processInfo: {
+            result: {
+              process_info: {
+                pane_id: "w4:p3",
+                foreground_process_group_id: 999994,
+                foreground_processes: [
+                  {
+                    pid: 999994,
+                    name: "nvim",
+                    argv: ["nvim", "src/App.tsx"],
+                    cwd: subRepo,
+                  },
+                ],
+              },
             },
           },
         },
-        processInfo: {
-          result: {
-            process_info: {
-              pane_id: "w4:p3",
-              foreground_process_group_id: 999994,
-              foreground_processes: [
-                {
-                  pid: 999994,
-                  name: "nvim",
-                  argv: ["nvim", "src/App.tsx"],
-                  cwd: subRepo,
-                },
-              ],
-            },
-          },
-        },
-      },
-      ({ runDetect }) => {
-        const res = runDetect();
-        assert.ok(res && res.localPath, "Must keep repo root when nvim cwd is already in git repo");
-        assert.strictEqual(res.repoName, "portfolio");
-        assert.strictEqual(res.subpath, null);
-      }
-    );
+        async ({ runDetect }) => {
+          const res = await runDetect();
+          assert.ok(res && res.localPath, "Must keep repo root when nvim cwd is already in git repo");
+          assert.strictEqual(res.repoName, "portfolio");
+          assert.strictEqual(res.subpath, null);
+        }
+      ),
+    ]);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -885,7 +945,7 @@ test("Herdr Foreground Process Selection: prefers foreground_process_group_id ov
   try {
     const appRepo = path.join(tmpDir, "portfolio");
     const mcpDir = path.join(tmpDir, "chrome-devtools");
-    initGitRepo(appRepo, "git@github.com:Tablerase/portfolio.git");
+    await initGitRepoAsync(appRepo, "git@github.com:Tablerase/portfolio.git");
     fs.mkdirSync(mcpDir, { recursive: true });
 
     await withMockHerdrEnv(
@@ -915,8 +975,8 @@ test("Herdr Foreground Process Selection: prefers foreground_process_group_id ov
           },
         },
       },
-      ({ runDetect }) => {
-        const res = runDetect();
+      async ({ runDetect }) => {
+        const res = await runDetect();
         assert.ok(res && res.localPath, "Must select foreground_process_group_id over helper subprocess");
         assert.strictEqual(res.repoName, "portfolio");
         assert.ok(!res.localPath.includes("chrome-devtools"));
@@ -936,7 +996,7 @@ test("Herdr Worktree Fallback: uses workspace worktree checkout_path when pane c
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-herdr-wt-"));
   try {
     const wtDir = path.join(tmpDir, "feature-wt");
-    initGitRepo(wtDir, "git@github.com:Tablerase/feature-wt.git");
+    await initGitRepoAsync(wtDir, "git@github.com:Tablerase/feature-wt.git");
 
     await withMockHerdrEnv(
       {
@@ -965,8 +1025,8 @@ test("Herdr Worktree Fallback: uses workspace worktree checkout_path when pane c
           },
         },
       },
-      ({ runDetect }) => {
-        const res = runDetect();
+      async ({ runDetect }) => {
+        const res = await runDetect();
         assert.ok(res && res.localPath, "Must fall back to workspace worktree checkout_path");
         assert.strictEqual(res.repoName, "feature-wt");
       }
@@ -1012,8 +1072,8 @@ test("Focused Herdr Isolation: Herdr pane in $HOME yields null without leaking s
         },
       },
     },
-    ({ runDetect }) => {
-      const res = runDetect();
+    async ({ runDetect }) => {
+      const res = await runDetect();
       assert.strictEqual(res, null, "Focused Herdr pane with no workspace must return null instead of stale VS Code");
     }
   );
@@ -1028,7 +1088,7 @@ test("Standalone Terminal Isolation: focused Ghostty without Herdr descendant is
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-term-iso-"));
   try {
     const bgHerdrRepo = path.join(tmpDir, "bg-herdr-repo");
-    initGitRepo(bgHerdrRepo, "git@github.com:Tablerase/bg-herdr-repo.git");
+    await initGitRepoAsync(bgHerdrRepo, "git@github.com:Tablerase/bg-herdr-repo.git");
 
     // PID 999999 does not exist -> has_descendant_proc returns false and /proc/999999/cwd does not exist
     await withMockHerdrEnv(
@@ -1051,12 +1111,13 @@ test("Standalone Terminal Isolation: focused Ghostty without Herdr descendant is
           },
         },
       },
-      ({ runDetect }) => {
-        const res = runDetect();
+      async ({ runDetect }) => {
+        const res = await runDetect();
         assert.strictEqual(res, null, "Standalone terminal must not be hijacked by background Herdr server");
       }
     );
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
 });

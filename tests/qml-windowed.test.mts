@@ -1,72 +1,118 @@
-import test, { before, after } from "node:test";
+import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawnSync } from "node:child_process";
-import { findOnPath, isolateDesktopEnv, repoDir } from "./helpers/qml-test-utils.mts";
+import { findOnPath, isolateDesktopEnv, repoDir, spawnAsync } from "./helpers/qml-test-utils.mts";
 import { acquireWaylandSession, type WaylandTestSession } from "./helpers/headless-wayland.mts";
 
-let waylandSession: WaylandTestSession | null = null;
-let waylandSkipReason: string | null = null;
+// When WINDOWED_LIVE=1, serialize so we never pop multiple windows on the
+// user's live desktop at once. When running offscreen via headless sway/labwc,
+// run up to 4 isolated sessions concurrently—each test gets its own private
+// compositor + XDG_RUNTIME_DIR so WlrLayer keyboard focus can never race.
+const WINDOWED_CONCURRENCY =
+  process.env.WINDOWED_LIVE === "1"
+    ? 1
+    : Math.min(4, Math.max(2, Math.floor(os.availableParallelism() / 2)));
 
-before(async () => {
+interface WindowedEnv {
+  quickshellPath: string;
+  commonsDir: string;
+  uiDir: string;
+  waylandSession: WaylandTestSession;
+}
+
+async function requireWindowedEnv(t: { skip: (msg: string) => void }): Promise<WindowedEnv | null> {
+  if (process.env.CI) {
+    t.skip("local-only: QuickAdd/PanelWindow needs a wlr-layer-shell compositor; CI covers the core harness instead");
+    return null;
+  }
+
+  const quickshellPath = findOnPath("quickshell");
+  if (!quickshellPath) {
+    t.skip("quickshell binary not found on system PATH; skipping windowed runtime test");
+    return null;
+  }
+
+  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
+  const commonsDir = path.join(omarchyPath, "shell", "Commons");
+  const uiDir = path.join(omarchyPath, "shell", "Ui");
+  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
+    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath + "; skipping windowed runtime test");
+    return null;
+  }
+
   const res = await acquireWaylandSession();
-  waylandSession = res.session;
-  waylandSkipReason = res.skipReason;
-});
+  if (!res.session) {
+    t.skip(res.skipReason || "local-only: no Wayland compositor available");
+    return null;
+  }
 
-after(() => {
-  waylandSession?.cleanup();
-  waylandSession = null;
-});
+  return { quickshellPath, commonsDir, uiDir, waylandSession: res.session };
+}
 
-function buildQuickshellEnv(extra: Record<string, string | undefined>): NodeJS.ProcessEnv {
-  const merged: NodeJS.ProcessEnv = { ...process.env, ...(waylandSession?.env || {}), ...extra };
+function buildQuickshellEnv(
+  waylandSession: WaylandTestSession,
+  extra: Record<string, string | undefined>
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...process.env, ...waylandSession.env, ...extra };
   const sandboxDir = typeof merged.HOME === "string" && merged.HOME.length > 0 ? merged.HOME : os.tmpdir();
   return isolateDesktopEnv(sandboxDir, merged);
 }
 
-test("Quickshell Headless Lifecycle [local-only]: QuickAdd, PanelContent, BarWidget, and Service instantiate and toggle without errors", (t) => {
-  // LOCAL-ONLY BY DESIGN. QuickAdd.qml is a WlrLayer.Overlay, so mounting it
-  // requires a wlr-layer-shell compositor; `offscreen` has no PanelWindow
-  // backend and the config fails to load. Runs inside an isolated headless
-  // wlroots compositor (sway/labwc) when available so it never pops up windows
-  // or steals focus on the live desktop.
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
+function createWindowedSandbox(prefix: string, commonsDir: string, uiDir: string) {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
+  fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
+  fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
+  const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
+  fs.mkdirSync(dataDir, { recursive: true });
+  return { tmpDir, dataDir };
+}
 
-  // Check if quickshell is installed and accessible
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH; skipping runtime instantiation test");
-    return;
-  }
+async function runWindowedHarness(
+  env: WindowedEnv,
+  sandbox: { tmpDir: string; dataDir: string },
+  harnessQml: string,
+  timeout = 20000
+) {
+  fs.writeFileSync(path.join(sandbox.tmpDir, "shell.qml"), harnessQml, "utf8");
+  const qsResult = await spawnAsync(env.quickshellPath, ["-p", sandbox.tmpDir, "--no-color"], {
+    timeout,
+    env: buildQuickshellEnv(env.waylandSession, {
+      HOME: sandbox.tmpDir,
+      ARDOISE_DATA_DIR: sandbox.dataDir
+    })
+  });
+  const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+  return { qsResult, output };
+}
 
-  // Check if Omarchy shell assets exist
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
+describe("Quickshell Windowed [local-only]", { concurrency: WINDOWED_CONCURRENCY }, () => {
+  test("Quickshell Headless Lifecycle [local-only]: QuickAdd, PanelContent, BarWidget, and Service instantiate and toggle without errors", async (t) => {
+    // LOCAL-ONLY BY DESIGN. QuickAdd.qml is a WlrLayer.Overlay, so mounting it
+    // requires a wlr-layer-shell compositor; `offscreen` has no PanelWindow
+    // backend and the config fails to load. Runs inside an isolated headless
+    // wlroots compositor (sway/labwc) when available so it never pops up windows
+    // or steals focus on the live desktop.
+    const env = await requireWindowedEnv(t);
+    if (!env) return;
 
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) {
-      throw new Error("Omarchy shell Commons/Ui modules must be provided in CI (OMARCHY_PATH=" + omarchyPath + ")");
-    }
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath + "; skipping runtime instantiation test");
-    return;
-  }
+    const sandbox = createWindowedSandbox("ardoise-qml-test-", env.commonsDir, env.uiDir);
+    try {
+      fs.writeFileSync(
+        path.join(sandbox.dataDir, "todos.json"),
+        JSON.stringify({ version: 1, activeProfile: "personal", profiles: ["personal", "work"], todos: [] }),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(sandbox.dataDir, "todos-archive.json"),
+        JSON.stringify({ version: 1, archived: [], deleted: [] }),
+        "utf8"
+      );
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-qml-test-"));
-
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
-
-    // Write test harness shell.qml that mounts components and exercises their open/dismiss methods
-    const harnessQml = `//@ pragma OmarchyLoadPatch
+      // Write test harness shell.qml that mounts components and exercises their open/dismiss methods
+      const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import "plugin" as Plugin
@@ -108,12 +154,18 @@ ShellRoot {
         id: service
     }
 
+    property int waitedMs: 0
+
     Timer {
         id: testRunner
-        interval: 150
+        interval: 25
         running: true
-        repeat: false
+        repeat: true
         onTriggered: {
+            root.waitedMs += interval
+            if ((!barWidget._storeLoaded || !barWidget._archiveLoaded) && root.waitedMs < 4000) return
+            stop()
+
             console.log("[TEST] Testing QuickAdd open/dismiss lifecycle...");
             quickAdd.open("{}");
             if (!quickAdd.opened) {
@@ -854,6 +906,17 @@ ShellRoot {
 
             quickAdd.dismiss();
 
+            // Wait briefly for FileView atomic writes to flush before exiting
+            flushTimer.start();
+        }
+    }
+
+    Timer {
+        id: flushTimer
+        interval: 80
+        running: false
+        repeat: false
+        onTriggered: {
             console.log("[TEST] All components loaded, opened, and toggled successfully!");
             Qt.exit(0);
         }
@@ -861,145 +924,90 @@ ShellRoot {
 }
 `;
 
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
+      const { qsResult, output } = await runWindowedHarness(env, sandbox, harnessQml, 15000);
 
-    const testConfigDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(testConfigDir, { recursive: true });
-    fs.writeFileSync(path.join(testConfigDir, "todos.json"), JSON.stringify({ version: 1, activeProfile: "personal", profiles: ["personal", "work"], todos: [] }), "utf8");
-    fs.writeFileSync(path.join(testConfigDir, "todos-archive.json"), JSON.stringify({ version: 1, archived: [] }), "utf8");
+      // Look for QML type errors or runtime compilation failures
+      const hasTypeError = /is not a type|ReferenceError|Type .* unavailable|Cannot read property/i.test(output);
+      const hasBindingLoop = /Binding loop detected for property/i.test(output);
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 6000,
-      env: buildQuickshellEnv({
-        HOME: tmpDir,
-        ARDOISE_DATA_DIR: testConfigDir
-      })
-    });
-
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
-
-    // Look for QML type errors or runtime compilation failures
-    const hasTypeError = /is not a type|ReferenceError|Type .* unavailable|Cannot read property/i.test(output);
-    const hasBindingLoop = /Binding loop detected for property/i.test(output);
-
-    assert.ok(
-      !hasTypeError,
-      "Quickshell output reported QML type/reference errors:\n" + output
-    );
-    assert.ok(
-      !hasBindingLoop,
-      "Quickshell output reported property binding loop:\n" + output
-    );
-
-    // Full interactive lifecycle should have exited 0
-    if (waylandSession) {
-      assert.equal(
-        qsResult.status,
-        0,
-        "Quickshell harness failed with exit code " + qsResult.status + ":\n" + output
-      );
+      assert.ok(!hasTypeError, "Quickshell output reported QML type/reference errors:\n" + output);
+      assert.ok(!hasBindingLoop, "Quickshell output reported property binding loop:\n" + output);
+      assert.equal(qsResult.status, 0, "Quickshell harness failed with exit code " + qsResult.status + ":\n" + output);
 
       // Verify that the sandboxed todos file received the runtime edits
-      if (fs.existsSync(path.join(testConfigDir, "todos.json"))) {
-        const sandboxedRaw = fs.readFileSync(path.join(testConfigDir, "todos.json"), "utf8");
+      if (fs.existsSync(path.join(sandbox.dataDir, "todos.json"))) {
+        const sandboxedRaw = fs.readFileSync(path.join(sandbox.dataDir, "todos.json"), "utf8");
         assert.ok(
           sandboxedRaw.includes("Renamed through runtime test"),
           "Expected runtime test write to be sandboxed in temporary testConfigDir"
         );
       }
-      if (fs.existsSync(path.join(testConfigDir, "todos-archive.json"))) {
-        const sandboxedArchive = fs.readFileSync(path.join(testConfigDir, "todos-archive.json"), "utf8");
+      if (fs.existsSync(path.join(sandbox.dataDir, "todos-archive.json"))) {
+        const sandboxedArchive = fs.readFileSync(path.join(sandbox.dataDir, "todos-archive.json"), "utf8");
         assert.ok(
           sandboxedArchive.includes("Completed Task To Clear") && sandboxedArchive.includes("Footer Task To Clear"),
           "Expected cleared tasks to be archived in temporary testConfigDir/todos-archive.json"
         );
       }
+    } finally {
+      env.waylandSession.cleanup();
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
     }
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
+  });
 
-test("Quickshell Drawer Fit [local-only]: an expanded long title stays fully visible in the panel viewport", (t) => {
-  // LOCAL-ONLY BY DESIGN. This is the reproduction harness for the reported
-  // bug "when expanded with title and notes the UI doesn't fit": a long title
-  // wraps in the drawer, and the wrapped title / the drawer must not be
-  // clipped. It mounts the same structure Panel.qml uses - a real layer-shell
-  // bar window with a BarWidget, a KeyboardPanel whose content height is
-  // fitted from PanelContent.implicitHeight, and a PanelKeyCatcher wrapping
-  // PanelContent - then expands a long-title task through the real
-  // cursor + handleReturn() path a keypress takes.
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
+  test("Quickshell Drawer Fit [local-only]: an expanded long title stays fully visible in the panel viewport", async (t) => {
+    // LOCAL-ONLY BY DESIGN. This is the reproduction harness for the reported
+    // bug "when expanded with title and notes the UI doesn't fit": a long title
+    // wraps in the drawer, and the wrapped title / the drawer must not be
+    // clipped. It mounts the same structure Panel.qml uses - a real layer-shell
+    // bar window with a BarWidget, a KeyboardPanel whose content height is
+    // fitted from PanelContent.implicitHeight, and a PanelKeyCatcher wrapping
+    // PanelContent - then expands a long-title task through the real
+    // cursor + handleReturn() path a keypress takes.
+    const env = await requireWindowedEnv(t);
+    if (!env) return;
 
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
+    const sandbox = createWindowedSandbox("ardoise-drawer-fit-", env.commonsDir, env.uiDir);
+    try {
+      // Eight tasks with the long-title + long-notes + repo task in the middle,
+      // so the list is taller than the viewport cap and expansion has to scroll.
+      const longTitle = "I want a context menu over panel item/task to allow copy";
+      // Real newlines: the notes area grows to its max height (130), which makes
+      // the expanded drawer taller than the 280px list viewport - the condition
+      // under which the reported clipping happens.
+      const notes =
+        "the goal of this tool/menu is to quickly send the info to your llm/ai agents.\n\n" +
+        "the key to do that would be K (to open contextual menu from the keyboard) - and y to quickly copy the todo/task info\n\n" +
+        "let's discuss the best way to do that together, and keep going for a while so the notes area reaches its maximum height\n\n" +
+        "and one more paragraph to be sure the drawer is taller than the list viewport";
+      const todos = [];
+      for (let i = 0; i < 8; i++) {
+        const isLong = i === 4;
+        todos.push({
+          id: 100 + i,
+          title: isLong ? longTitle : "Short " + i,
+          description: isLong ? notes : "",
+          done: false,
+          profile: "personal",
+          reminder: null,
+          tags: [],
+          repo: isLong ? "Tablerase/omarchy-ardoise" : null,
+          createdAt: i,
+          updatedAt: i
+        });
+      }
+      fs.writeFileSync(
+        path.join(sandbox.dataDir, "todos.json"),
+        JSON.stringify({ version: 1, activeProfile: "personal", profiles: ["personal", "work"], todos }),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(sandbox.dataDir, "todos-archive.json"),
+        JSON.stringify({ version: 1, archived: [], deleted: [] }),
+        "utf8"
+      );
 
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) {
-      throw new Error("Omarchy shell Commons/Ui modules must be provided in CI (OMARCHY_PATH=" + omarchyPath + ")");
-    }
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-drawer-fit-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
-
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
-
-    // Eight tasks with the long-title + long-notes + repo task in the middle,
-    // so the list is taller than the viewport cap and expansion has to scroll.
-    const longTitle = "I want a context menu over panel item/task to allow copy";
-    // Real newlines: the notes area grows to its max height (130), which makes
-    // the expanded drawer taller than the 280px list viewport - the condition
-    // under which the reported clipping happens.
-    const notes =
-      "the goal of this tool/menu is to quickly send the info to your llm/ai agents.\n\n" +
-      "the key to do that would be K (to open contextual menu from the keyboard) - and y to quickly copy the todo/task info\n\n" +
-      "let's discuss the best way to do that together, and keep going for a while so the notes area reaches its maximum height\n\n" +
-      "and one more paragraph to be sure the drawer is taller than the list viewport";
-    const todos = [];
-    for (let i = 0; i < 8; i++) {
-      const isLong = i === 4;
-      todos.push({
-        id: 100 + i,
-        title: isLong ? longTitle : "Short " + i,
-        description: isLong ? notes : "",
-        done: false,
-        profile: "personal",
-        reminder: null,
-        tags: [],
-        repo: isLong ? "Tablerase/omarchy-ardoise" : null,
-        createdAt: i,
-        updatedAt: i
-      });
-    }
-    fs.writeFileSync(
-      path.join(dataDir, "todos.json"),
-      JSON.stringify({ version: 1, activeProfile: "personal", profiles: ["personal", "work"], todos }),
-      "utf8"
-    );
-    fs.writeFileSync(
-      path.join(dataDir, "todos-archive.json"),
-      JSON.stringify({ version: 1, archived: [] }),
-      "utf8"
-    );
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
+      const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1071,160 +1079,181 @@ ShellRoot {
         return null
     }
 
-    function report(tag) {
+    function measure() {
         var t = findTitle()
-        if (!t) { console.log("[FIT] " + tag + "=NO_TITLE"); return }
+        if (!t) return null
         var titleRow = t.parent
         var drawer = titleRow.parent.parent
         var taskRow = drawer.parent
         var flick = taskRow
         while (flick && flick.contentHeight === undefined) flick = flick.parent
+        if (!flick || flick.height <= 0) return null
         var vp = t.mapToItem(flick, 0, 0)
         var drawerBottom = drawer.mapToItem(flick, 0, drawer.implicitHeight).y
-        console.log("[FIT] " + tag
-            + " lines=" + t.lineCount
-            + " titleViewportY=" + Math.round(vp.y)
-            + " titleSlack=" + Math.round(titleRow.height - t.height)
-            + " drawerSlack=" + Math.round(taskRow.height - drawer.implicitHeight)
-            + " drawerBottom=" + Math.round(drawerBottom)
-            + " viewportH=" + Math.round(flick.height))
-    }
-
-    Timer { interval: 1200; running: true; onTriggered: report("collapsed") }
-    Timer {
-        interval: 2000; running: true
-        onTriggered: {
-            var idx = -1
-            for (var i = 0; i < panelContent.filteredTodos.length; i++)
-                if (panelContent.filteredTodos[i].id === 104) idx = i
-            panelContent.cursorIndex = idx
-            panelContent.focusSection = "tasks"
-            panelContent.cursorActive = true
-            panelContent.handleReturn()
+        return {
+            lines: t.lineCount,
+            titleViewportY: Math.round(vp.y),
+            titleSlack: Math.round(titleRow.height - t.height),
+            drawerSlack: Math.round(taskRow.height - drawer.implicitHeight),
+            drawerBottom: Math.round(drawerBottom),
+            viewportH: Math.round(flick.height)
         }
     }
-    Timer { interval: 3000; running: true; onTriggered: report("expanded") }
-    // The reported sequence: expand, move up to the previous item, then move
-    // back down onto the still-expanded item. Moving down used to bottom-align
-    // the too-tall expanded row, pushing its wrapped title above the viewport.
-    Timer { interval: 3400; running: true; onTriggered: panelContent.handleMove(0, -1) }
-    Timer { interval: 4000; running: true; onTriggered: panelContent.handleMove(0, 1) }
-    Timer { interval: 4800; running: true; onTriggered: report("settled") }
-    // Second sample: the whole suite runs several quickshell instances in
-    // parallel, so a loaded machine can report the first sample mid-layout.
-    Timer { interval: 6200; running: true; onTriggered: report("final") }
-    Timer { interval: 6600; running: true; onTriggered: { console.log("[FIT] done=1"); Qt.exit(0) } }
+
+    function report(tag) {
+        var m = measure()
+        if (!m) { console.log("[FIT] " + tag + "=NO_TITLE"); return }
+        console.log("[FIT] " + tag
+            + " lines=" + m.lines
+            + " titleViewportY=" + m.titleViewportY
+            + " titleSlack=" + m.titleSlack
+            + " drawerSlack=" + m.drawerSlack
+            + " drawerBottom=" + m.drawerBottom
+            + " viewportH=" + m.viewportH)
+    }
+
+    property int step: 0
+    property int waitedMs: 0
+    property string lastFinalKey: ""
+    property int stableTicks: 0
+
+    Timer {
+        interval: 30
+        running: true
+        repeat: true
+        onTriggered: {
+            root.waitedMs += interval
+            if (root.step === 0) {
+                var m0 = measure()
+                if ((!barWidget._storeLoaded || !m0 || m0.viewportH <= 0) && root.waitedMs < 4000) return
+                report("collapsed")
+                var idx = -1
+                for (var i = 0; i < panelContent.filteredTodos.length; i++)
+                    if (panelContent.filteredTodos[i].id === 104) idx = i
+                panelContent.cursorIndex = idx
+                panelContent.focusSection = "tasks"
+                panelContent.cursorActive = true
+                panelContent.handleReturn()
+                root.step = 1
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 1) {
+                var m1 = measure()
+                if ((!m1 || m1.lines < 2 || m1.titleSlack < 0 || m1.drawerSlack < 0 || m1.titleViewportY < 0) && root.waitedMs < 2500) return
+                report("expanded")
+                // The reported sequence: expand, move up to the previous item, then move
+                // back down onto the still-expanded item. Moving down used to bottom-align
+                // the too-tall expanded row, pushing its wrapped title above the viewport.
+                panelContent.handleMove(0, -1)
+                root.step = 2
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 2) {
+                if (root.waitedMs < 120) return
+                panelContent.handleMove(0, 1)
+                root.step = 3
+                root.waitedMs = 0
+                root.lastFinalKey = ""
+                root.stableTicks = 0
+                return
+            }
+            if (root.step === 3) {
+                var m3 = measure()
+                var key = m3 ? (m3.lines + ":" + m3.titleViewportY + ":" + m3.titleSlack + ":" + m3.drawerSlack) : ""
+                var fits = m3 && m3.lines >= 2 && m3.titleViewportY >= 0 && m3.titleSlack >= 0 && m3.drawerSlack >= 0
+                if (fits && key === root.lastFinalKey) {
+                    root.stableTicks++
+                } else {
+                    root.lastFinalKey = key
+                    root.stableTicks = 0
+                }
+                if ((root.stableTicks < 4 || root.waitedMs < 240) && root.waitedMs < 3000) return
+                stop()
+                report("settled")
+                report("final")
+                console.log("[FIT] done=1")
+                Qt.exit(0)
+            }
+        }
+    }
 }
 `;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 25000,
-      env: buildQuickshellEnv({
-        HOME: tmpDir,
-        ARDOISE_DATA_DIR: dataDir
-      })
-    });
+      const { output } = await runWindowedHarness(env, sandbox, harnessQml, 25000);
+      const pick = (str: string, key: string) => {
+        const match = new RegExp("\\[FIT\\] " + key + "(?:=(\\S+)|\\s+([^\r\n]+))").exec(str);
+        return match ? (match[1] || match[2]) : undefined;
+      };
+      const num = (line: string | undefined, key: string) =>
+        Number(new RegExp(key + "=(-?\\d+)").exec(line || "")?.[1]);
 
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
-    const pick = (str: string, key: string) => {
-      const match = new RegExp("\\[FIT\\] " + key + "(?:=(\\S+)|\\s+([^\r\n]+))").exec(str);
-      return match ? (match[1] || match[2]) : undefined;
-    };
-    const num = (line: string | undefined, key: string) =>
-      Number(new RegExp(key + "=(-?\\d+)").exec(line || "")?.[1]);
+      assert.equal(pick(output, "done"), "1", "drawer-fit harness did not run to completion:\n" + output);
 
-    assert.equal(pick(output, "done"), "1", "drawer-fit harness did not run to completion:\n" + output);
+      const settled = pick(output, "final");
+      assert.ok(settled && settled !== "NO_TITLE", "long-title row must be mounted:\n" + output);
 
-    const settled = pick(output, "final");
-    assert.ok(settled && settled !== "NO_TITLE", "long-title row must be mounted:\n" + output);
-
-    // The wrapped title must fit its own row, and the row must be tall enough
-    // for the whole drawer. Either failure clips the first title line.
-    assert.ok(
-      num(settled, "titleSlack") >= 0,
-      "the title row must be at least as tall as the wrapped title:\n" + output
-    );
-    assert.ok(
-      num(settled, "drawerSlack") >= 0,
-      "the task row must be at least as tall as the drawer content:\n" + output
-    );
-    // The title's top must not sit above the viewport top, or its first line
-    // is cut off by the Flickable's clip.
-    assert.ok(
-      num(settled, "titleViewportY") >= 0,
-      "the expanded title must be scrolled into the viewport, not clipped above it:\n" + output
-    );
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("Quickshell Task Menu & Archive [local-only]: context menu actions and archive restore over 5,000 items", (t) => {
-  // LOCAL-ONLY: mounts KeyboardPanel, which needs a wlr-layer-shell compositor.
-  // Exercises the two new surfaces on a real window: the K context menu
-  // (PanelLogic-routed) and the archive browser restoring a task out of a
-  // 5,000-item archive, asserting the ListView stays virtualized.
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
-
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) {
-      throw new Error("Omarchy shell Commons/Ui modules must be provided in CI (OMARCHY_PATH=" + omarchyPath + ")");
+      // The wrapped title must fit its own row, and the row must be tall enough
+      // for the whole drawer. Either failure clips the first title line.
+      assert.ok(
+        num(settled, "titleSlack") >= 0,
+        "the title row must be at least as tall as the wrapped title:\n" + output
+      );
+      assert.ok(
+        num(settled, "drawerSlack") >= 0,
+        "the task row must be at least as tall as the drawer content:\n" + output
+      );
+      // The title's top must not sit above the viewport top, or its first line
+      // is cut off by the Flickable's clip.
+      assert.ok(
+        num(settled, "titleViewportY") >= 0,
+        "the expanded title must be scrolled into the viewport, not clipped above it:\n" + output
+      );
+    } finally {
+      env.waylandSession.cleanup();
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
     }
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
+  });
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-menu-archive-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
+  test("Quickshell Task Menu & Archive [local-only]: context menu actions and archive restore over 5,000 items", async (t) => {
+    // LOCAL-ONLY: mounts KeyboardPanel, which needs a wlr-layer-shell compositor.
+    // Exercises the two new surfaces on a real window: the K context menu
+    // (PanelLogic-routed) and the archive browser restoring a task out of a
+    // 5,000-item archive, asserting the ListView stays virtualized.
+    const env = await requireWindowedEnv(t);
+    if (!env) return;
 
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
+    const sandbox = createWindowedSandbox("ardoise-menu-archive-", env.commonsDir, env.uiDir);
+    try {
+      const store = {
+        version: 1,
+        activeProfile: "personal",
+        profiles: ["personal", "work"],
+        todos: [
+          {
+            id: 1,
+            title: "Focused task with notes",
+            description: "notes for the LLM",
+            done: false,
+            profile: "work",
+            repo: "Tablerase/omarchy-ardoise",
+            tags: ["copy"],
+            location: { repo: "Tablerase/omarchy-ardoise", subpath: null, localPath: "~/code/ardoise" },
+            createdAt: 1
+          },
+          { id: 2, title: "Second task", done: false, profile: "personal", createdAt: 2 }
+        ]
+      };
+      const now = Date.now();
+      const archived = [{ id: 7000, title: "Restore me from the archive", description: "old notes", profile: "ardoise", repo: "Tablerase/omarchy-ardoise", tags: [], createdAt: 1, completedAt: 2 }];
+      for (let i = 0; i < 5000; i++) {
+        archived.push({ id: 8000 + i, title: "Archived #" + i, description: "notes", profile: "personal", tags: ["archived"], createdAt: now - i, completedAt: now - i });
+      }
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos.json"), JSON.stringify(store), "utf8");
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived, deleted: [] }), "utf8");
 
-    const store = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal", "work"],
-      todos: [
-        {
-          id: 1,
-          title: "Focused task with notes",
-          description: "notes for the LLM",
-          done: false,
-          profile: "work",
-          repo: "Tablerase/omarchy-ardoise",
-          tags: ["copy"],
-          location: { repo: "Tablerase/omarchy-ardoise", subpath: null, localPath: "~/code/ardoise" },
-          createdAt: 1
-        },
-        { id: 2, title: "Second task", done: false, profile: "personal", createdAt: 2 }
-      ]
-    };
-    const now = Date.now();
-    const archived = [{ id: 7000, title: "Restore me from the archive", description: "old notes", profile: "ardoise", repo: "Tablerase/omarchy-ardoise", tags: [], createdAt: 1, completedAt: 2 }];
-    for (let i = 0; i < 5000; i++) {
-      archived.push({ id: 8000 + i, title: "Archived #" + i, description: "notes", profile: "personal", tags: ["archived"], createdAt: now - i, completedAt: now - i });
-    }
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
-    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
+      const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1294,389 +1323,125 @@ ShellRoot {
         return null
     }
 
-    Timer {
-        interval: 1500; running: true
-        onTriggered: {
-            panelContent.cursorIndex = 0
-            panelContent.focusSection = "tasks"
-            panelContent.openTaskMenu()
-            console.log("[TM] menu=" + (panelContent.showTaskMenu ? 1 : 0) + " items=" + panelContent.taskMenuItems.length)
-            panelContent.activateTaskMenuItem("copy_llm")
-            console.log("[TM] closed=" + (panelContent.showTaskMenu ? 0 : 1))
-        }
-    }
+    property int step: 0
+    property int waitedMs: 0
 
     Timer {
-        interval: 2300; running: true
-        onTriggered: panelContent.openArchiveModal()
-    }
-
-    Timer {
-        interval: 2800; running: true
+        interval: 30
+        running: true
+        repeat: true
         onTriggered: {
-            var modal = panelContent.archiveModal
-            // Search button activates the filter bar.
-            modal.activateSearch()
-            console.log("[AM] search=" + (modal.searchActive ? 1 : 0))
-            modal.closeSearch()
-            // Lowercase k must navigate, NOT open the menu.
-            modal.selectedIndex = 3
-            modal.handleKey({ key: 0x4B, text: "k", modifiers: 0, accepted: false })
-            console.log("[AM] lowerK menu=" + (modal.showMenu ? 1 : 0) + " moved=" + (modal.selectedIndex === 2 ? 1 : 0))
-            // Uppercase K opens the menu.
-            modal.handleKey({ key: 0x4B, text: "K", modifiers: 0x02000000, accepted: false })
-            console.log("[AM] upperK menu=" + (modal.showMenu ? 1 : 0) + " items=" + modal.menuItems.length)
-            modal.closeMenu()
-            // Right-click entry point on the task list.
-            panelContent.openTaskMenuAt(0, 130, 130)
-            console.log("[AM] rcMenu=" + (panelContent.showTaskMenu ? 1 : 0))
-            panelContent.closeTaskMenu()
-        }
-    }
+            root.waitedMs += interval
+            if (root.step === 0) {
+                if ((!barWidget._storeLoaded || !barWidget._archiveLoaded) && root.waitedMs < 5000) return
+                panelContent.cursorIndex = 0
+                panelContent.focusSection = "tasks"
+                panelContent.openTaskMenu()
+                console.log("[TM] menu=" + (panelContent.showTaskMenu ? 1 : 0) + " items=" + panelContent.taskMenuItems.length)
+                panelContent.activateTaskMenuItem("copy_llm")
+                console.log("[TM] closed=" + (panelContent.showTaskMenu ? 0 : 1))
+                panelContent.openArchiveModal()
+                root.step = 1
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 1) {
+                var modal = panelContent.archiveModal
+                if ((!modal || !modal.isOpen || modal.archivedTasks.length < 5001) && root.waitedMs < 4000) return
+                // Search button activates the filter bar.
+                modal.activateSearch()
+                console.log("[AM] search=" + (modal.searchActive ? 1 : 0))
+                modal.closeSearch()
+                // Lowercase k must navigate, NOT open the menu.
+                modal.selectedIndex = 3
+                modal.handleKey({ key: 0x4B, text: "k", modifiers: 0, accepted: false })
+                console.log("[AM] lowerK menu=" + (modal.showMenu ? 1 : 0) + " moved=" + (modal.selectedIndex === 2 ? 1 : 0))
+                // Uppercase K opens the menu.
+                modal.handleKey({ key: 0x4B, text: "K", modifiers: 0x02000000, accepted: false })
+                console.log("[AM] upperK menu=" + (modal.showMenu ? 1 : 0) + " items=" + modal.menuItems.length)
+                modal.closeMenu()
+                // Right-click entry point on the task list.
+                panelContent.openTaskMenuAt(0, 130, 130)
+                console.log("[AM] rcMenu=" + (panelContent.showTaskMenu ? 1 : 0))
+                panelContent.closeTaskMenu()
 
-    Timer {
-        interval: 3200; running: true
-        onTriggered: {
-            var modal = panelContent.archiveModal
-            var lv = findListView(modal)
-            console.log("[AM] raw=" + barWidget.getArchiveText().length + " last=" + barWidget.lastArchiveText.length)
-            console.log("[AM] open=" + (modal.isOpen ? 1 : 0)
-                + " total=" + modal.archivedTasks.length
-                + " delegates=" + (lv ? lv.contentItem.children.length : -1))
-            modal.selectedIndex = 0
-            modal.restoreSelected()
-        }
-    }
-
-    Timer {
-        interval: 4200; running: true
-        onTriggered: {
-            var modal = panelContent.archiveModal
-            console.log("[AM] restored store=" + barWidget.store.todos.length + " arch=" + modal.archivedTasks.length)
-            console.log("[AM] done=1")
-            Qt.exit(0)
+                var lv = findListView(modal)
+                console.log("[AM] raw=" + barWidget.getArchiveText().length + " last=" + barWidget.lastArchiveText.length)
+                console.log("[AM] open=" + (modal.isOpen ? 1 : 0)
+                    + " total=" + modal.archivedTasks.length
+                    + " delegates=" + (lv ? lv.contentItem.children.length : -1))
+                modal.selectedIndex = 0
+                modal.restoreSelected()
+                root.step = 2
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 2) {
+                var modal2 = panelContent.archiveModal
+                if ((barWidget._archiveOpInFlight || barWidget.store.todos.length < 3) && root.waitedMs < 5000) return
+                stop()
+                console.log("[AM] restored store=" + barWidget.store.todos.length + " arch=" + modal2.archivedTasks.length)
+                console.log("[AM] done=1")
+                Qt.exit(0)
+            }
         }
     }
 }
 `;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 25000,
-      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
-    const pick = (key: string) => new RegExp("\\[TM\\] " + key + "=(\\S+)").exec(output)?.[1];
-    const tmLine = new RegExp("\\[TM\\] menu=\\S+ items=\\S+").exec(output)?.[0];
-    const pickAm = (key: string) => new RegExp("\\[AM\\] " + key + "=(\\S+)").exec(output)?.[1];
-    const num = (line: string | undefined, key: string) =>
-      Number(new RegExp(key + "=(-?\\d+)").exec(line || "")?.[1]);
+      const { output } = await runWindowedHarness(env, sandbox, harnessQml, 25000);
+      const pick = (key: string) => new RegExp("\\[TM\\] " + key + "=(\\S+)").exec(output)?.[1];
+      const tmLine = new RegExp("\\[TM\\] menu=\\S+ items=\\S+").exec(output)?.[0];
+      const pickAm = (key: string) => new RegExp("\\[AM\\] " + key + "=(\\S+)").exec(output)?.[1];
+      const num = (line: string | undefined, key: string) =>
+        Number(new RegExp(key + "=(-?\\d+)").exec(line || "")?.[1]);
 
-    assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
-    assert.equal(pickAm("done"), "1", "menu/archive harness did not run to completion:\n" + output);
+      assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
+      assert.equal(pickAm("done"), "1", "menu/archive harness did not run to completion:\n" + output);
 
-    assert.equal(pick("menu"), "1", "K must open the task context menu:\n" + output);
-    assert.ok(num(tmLine, "items") >= 4, "the menu must expose the task actions:\n" + output);
-    assert.equal(pick("closed"), "1", "activating a menu item must close the menu:\n" + output);
+      assert.equal(pick("menu"), "1", "K must open the task context menu:\n" + output);
+      assert.ok(num(tmLine, "items") >= 4, "the menu must expose the task actions:\n" + output);
+      assert.equal(pick("closed"), "1", "activating a menu item must close the menu:\n" + output);
 
-    const am = new RegExp("\\[AM\\] open=1 total=(\\d+) delegates=(\\d+)").exec(output);
-    assert.ok(am, "the archive modal must open:\n" + output);
-    assert.equal(Number(am![1]), 5001, "the archive must hold every item:\n" + output);
-    assert.ok(
-      Number(am![2]) < 200,
-      "the archive ListView must virtualize 5,001 items (instantiated " + am![2] + " delegates):\n" + output
-    );
+      const am = new RegExp("\\[AM\\] open=1 total=(\\d+) delegates=(\\d+)").exec(output);
+      assert.ok(am, "the archive modal must open:\n" + output);
+      assert.equal(Number(am![1]), 5001, "the archive must hold every item:\n" + output);
+      assert.ok(
+        Number(am![2]) < 200,
+        "the archive ListView must virtualize 5,001 items (instantiated " + am![2] + " delegates):\n" + output
+      );
 
-    const restored = new RegExp("\\[AM\\] restored store=(\\d+) arch=(\\d+)").exec(output);
-    assert.ok(restored, "restore result must be reported:\n" + output);
-    assert.equal(Number(restored![1]), 3, "the restored task must be in the active store:\n" + output);
-    assert.equal(Number(restored![2]), 5000, "the restored task must leave the archive:\n" + output);
+      const restored = new RegExp("\\[AM\\] restored store=(\\d+) arch=(\\d+)").exec(output);
+      assert.ok(restored, "restore result must be reported:\n" + output);
+      assert.equal(Number(restored![1]), 3, "the restored task must be in the active store:\n" + output);
+      assert.equal(Number(restored![2]), 5000, "the restored task must leave the archive:\n" + output);
 
-    assert.ok(/\[AM\] search=1/.test(output), "the archive search button must activate the filter bar:\n" + output);
-    assert.ok(/\[AM\] lowerK menu=0 moved=1/.test(output), "lowercase k must navigate the archive list, not open the menu:\n" + output);
-    const amMenu = new RegExp("\\[AM\\] upperK menu=1 items=(\\d+)").exec(output);
-    assert.ok(amMenu && Number(amMenu[1]) >= 4, "uppercase K must open the archive context menu with items:\n" + output);
-    assert.ok(/\[AM\] rcMenu=1/.test(output), "openTaskMenuAt must open the task context menu (right-click path):\n" + output);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("Quickshell Archive Safety [local-only]: restore/purge never lose data and duplicates self-heal", (t) => {
-  // LOCAL-ONLY. Drives BarWidget's durable archive operations on a real
-  // window, then asserts the ON-DISK files after the process exits:
-  //   - restore immediately after startup (the race that caused the original
-  //     duplicate) leaves the id in exactly one file,
-  //   - restoring twice does not duplicate,
-  //   - a duplicate seeded in both files is reconciled on load,
-  //   - permanent delete removes only the archive entry.
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-archive-safety-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
-
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
-
-    const store = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal"],
-      todos: [
-        { id: 1, title: "Active one", done: false, profile: "personal", createdAt: 1 },
-        { id: 2, title: "Duplicate active", done: false, profile: "personal", createdAt: 2 }
-      ]
-    };
-    const archived = [
-      { id: 2, title: "Duplicate in archive", profile: "personal", createdAt: 2, completedAt: 2 },
-      { id: 100, title: "Restore me", description: "notes", profile: "personal", createdAt: 100, completedAt: 100 },
-      { id: 101, title: "Purge me", profile: "personal", createdAt: 101, completedAt: 101 }
-    ];
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
-    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
-import QtQuick
-import Quickshell
-import Quickshell.Wayland
-import qs.Commons
-import "plugin" as Plugin
-
-ShellRoot {
-    id: root
-
-    PanelWindow {
-        id: fakeBar
-        anchors { top: true; left: true; right: true }
-        implicitHeight: 30
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.layer: WlrLayer.Overlay
-
-        Plugin.BarWidget { id: barWidget }
+      assert.ok(/\[AM\] search=1/.test(output), "the archive search button must activate the filter bar:\n" + output);
+      assert.ok(/\[AM\] lowerK menu=0 moved=1/.test(output), "lowercase k must navigate the archive list, not open the menu:\n" + output);
+      const amMenu = new RegExp("\\[AM\\] upperK menu=1 items=(\\d+)").exec(output);
+      assert.ok(amMenu && Number(amMenu[1]) >= 4, "uppercase K must open the archive context menu with items:\n" + output);
+      assert.ok(/\[AM\] rcMenu=1/.test(output), "openTaskMenuAt must open the task context menu (right-click path):\n" + output);
+    } finally {
+      env.waylandSession.cleanup();
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
     }
+  });
 
-    // Restore IMMEDIATELY after startup, inside the old race window.
-    Timer { interval: 500; running: true; onTriggered: barWidget.unarchiveTask(100) }
-    Timer { interval: 2600; running: true; onTriggered: barWidget.unarchiveTask(100) }
-    Timer { interval: 4600; running: true; onTriggered: barWidget.purgeArchivedTask(101) }
-    Timer {
-        interval: 7000; running: true
-        onTriggered: { console.log("[SAFE] done=1"); Qt.exit(0) }
-    }
-}
-`;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
+  test("Quickshell ArchiveModal Lifecycle [local-only]: opening synchronizes, acquires focus, and closes via Escape without QML errors", async (t) => {
+    const env = await requireWindowedEnv(t);
+    if (!env) return;
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 30000,
-      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
-    assert.ok(/\[SAFE\] done=1/.test(output), "archive-safety harness did not run to completion:\n" + output);
-    assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
+    const sandbox = createWindowedSandbox("ardoise-archive-open-", env.commonsDir, env.uiDir);
+    try {
+      const store = { version: 1, activeProfile: "personal", profiles: ["personal"], todos: [] };
+      const archived = [
+        { id: 101, title: "Test archive item 1", profile: "personal", createdAt: 100, completedAt: 100 },
+        { id: 102, title: "Test archive item 2", profile: "personal", createdAt: 200, completedAt: 200 }
+      ];
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos.json"), JSON.stringify(store), "utf8");
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived, deleted: [] }), "utf8");
 
-    // Assert the ON-DISK result.
-    const active = JSON.parse(fs.readFileSync(path.join(dataDir, "todos.json"), "utf8"));
-    const archive = JSON.parse(fs.readFileSync(path.join(dataDir, "todos-archive.json"), "utf8"));
-    const activeIds = active.todos.map((x: any) => x.id);
-    const archivedIds = archive.archived.map((x: any) => x.id);
-    const count = (arr: number[], id: number) => arr.filter((x) => x === id).length;
-
-    // Restored task: exactly once in active, gone from the archive.
-    assert.equal(count(activeIds, 100), 1, "restored task must appear exactly once in the active store (ids " + activeIds + ")");
-    assert.equal(count(archivedIds, 100), 0, "restored task must leave the archive (ids " + archivedIds + ")");
-    // Duplicate healed: only in active, not the archive.
-    assert.equal(count(activeIds, 2), 1, "duplicate id must appear once in active (ids " + activeIds + ")");
-    assert.equal(count(archivedIds, 2), 0, "duplicate id must be reconciled out of the archive (ids " + archivedIds + ")");
-    // Untouched task survives.
-    assert.equal(count(activeIds, 1), 1, "unrelated active task must survive (ids " + activeIds + ")");
-    // Purged task: gone from the archive and never added to active.
-    assert.equal(count(archivedIds, 101), 0, "purged task must leave the archive (ids " + archivedIds + ")");
-    assert.equal(count(activeIds, 101), 0, "purged task must not appear in the active store (ids " + activeIds + ")");
-    // No unexpected survivors in the archive.
-    assert.equal(archivedIds.length, 0, "archive should be empty after reconcile/restore/purge (ids " + archivedIds + ")");
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("Quickshell ContextActionMenu Hold [local-only]: charge confirms, early release cancels", (t) => {
-  // LOCAL-ONLY (mounts a window). Exercises the menu-level hold state machine
-  // directly: a hold item must charge over holdDuration and only fire
-  // itemActivated on completion; releasing early must cancel.
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-menu-hold-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
-import QtQuick
-import Quickshell
-import qs.Commons
-import "plugin/ui" as ArdoiseUi
-
-ShellRoot {
-    id: root
-
-    property int activated: 0
-    property string activatedId: ""
-
-    Item {
-        id: host
-        width: 400
-        height: 400
-
-        ArdoiseUi.ContextActionMenu {
-            id: menu
-            anchors.fill: parent
-            isOpen: true
-            selectedIndex: 1
-            items: [
-                { id: "copy", icon: "󰆏", label: "Copy", shortcut: "y", desc: "" },
-                { id: "del", icon: "󰅙", label: "Delete", shortcut: "hold x", desc: "", hold: true }
-            ]
-        }
-
-        Connections {
-            target: menu
-            function onItemActivated(actionId) { root.activated++; root.activatedId = actionId }
-        }
-    }
-
-    Timer {
-        interval: 300; running: true
-        onTriggered: {
-            menu.startSelectedHold()
-            console.log("[HOLD] start prog=" + menu.holdProgress.toFixed(2))
-        }
-    }
-    Timer {
-        interval: 650; running: true
-        onTriggered: {
-            console.log("[HOLD] mid prog=" + menu.holdProgress.toFixed(2))
-            menu.stopHold()
-        }
-    }
-    Timer {
-        interval: 1100; running: true
-        onTriggered: console.log("[HOLD] cancelled prog=" + menu.holdProgress.toFixed(2) + " activated=" + root.activated)
-    }
-    Timer {
-        interval: 1400; running: true
-        onTriggered: menu.startSelectedHold()
-    }
-    Timer {
-        interval: 2300; running: true
-        onTriggered: {
-            console.log("[HOLD] done prog=" + menu.holdProgress.toFixed(2) + " activated=" + root.activated + " id=" + root.activatedId)
-            console.log("[HOLD] complete=1")
-            Qt.exit(0)
-        }
-    }
-}
-`;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
-
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 20000,
-      env: buildQuickshellEnv({ HOME: tmpDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
-
-    assert.ok(/\[HOLD\] complete=1/.test(output), "hold harness did not complete:\n" + output);
-    assert.ok(
-      !/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output),
-      "hold harness reported QML errors:\n" + output
-    );
-    const mid = Number(new RegExp("\\[HOLD\\] mid prog=([\\d.]+)").exec(output)?.[1]);
-    assert.ok(mid > 0 && mid < 1, "a held item must charge over time (mid progress " + mid + "):\n" + output);
-    assert.ok(/\[HOLD\] cancelled prog=[\d.]+ activated=0/.test(output), "releasing early must cancel without activating:\n" + output);
-    assert.ok(/\[HOLD\] done prog=0\.00 activated=1 id=del/.test(output), "holding to completion must activate the hold item:\n" + output);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("Quickshell ArchiveModal Lifecycle [local-only]: opening synchronizes, acquires focus, and closes via Escape without QML errors", (t) => {
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-archive-open-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
-
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
-
-    const store = { version: 1, activeProfile: "personal", profiles: ["personal"], todos: [] };
-    const archived = [
-      { id: 101, title: "Test archive item 1", profile: "personal", createdAt: 100, completedAt: 100 },
-      { id: 102, title: "Test archive item 2", profile: "personal", createdAt: 200, completedAt: 200 }
-    ];
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
-    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
+      const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1724,212 +1489,74 @@ ShellRoot {
         }
     }
 
-    Timer {
-        interval: 400; running: true
-        onTriggered: {
-            // Open through footer / keyboard action
-            panelContent.openArchiveModal()
-            console.log("[LIFECYCLE] opened=" + (panelContent.showArchiveModal ? 1 : 0))
-            console.log("[LIFECYCLE] modalOpen=" + (panelContent.archiveModal.isOpen ? 1 : 0))
-            console.log("[LIFECYCLE] blocked=" + (panelContent.activeFocusBlocked ? 1 : 0))
-        }
-    }
+    property int step: 0
+    property int waitedMs: 0
 
     Timer {
-        interval: 1000; running: true
+        interval: 25
+        running: true
+        repeat: true
         onTriggered: {
-            var modal = panelContent.archiveModal
-            console.log("[LIFECYCLE] count=" + modal.filteredArchived.length)
-            // Dismiss via handleKey escape
-            modal.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false })
-            console.log("[LIFECYCLE] closed=" + (!panelContent.showArchiveModal ? 1 : 0))
-            console.log("[LIFECYCLE] done=1")
-            Qt.exit(0)
-        }
-    }
-}
-`;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
-
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 20000,
-      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
-
-    assert.ok(/\[LIFECYCLE\] done=1/.test(output), "archive lifecycle harness did not complete:\n" + output);
-    assert.ok(
-      !/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output),
-      "harness reported QML errors:\n" + output
-    );
-    assert.ok(/\[LIFECYCLE\] opened=1/.test(output), "openArchiveModal must set showArchiveModal=true:\n" + output);
-    assert.ok(/\[LIFECYCLE\] modalOpen=1/.test(output), "archiveModal must have isOpen=true:\n" + output);
-    assert.ok(/\[LIFECYCLE\] blocked=1/.test(output), "activeFocusBlocked must be true while archive modal is open:\n" + output);
-    assert.ok(/\[LIFECYCLE\] count=2/.test(output), "archived tasks must be loaded:\n" + output);
-    assert.ok(/\[LIFECYCLE\] closed=1/.test(output), "Escape must close archive modal:\n" + output);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("Quickshell Restored Task Cycle [local-only]: unarchive synchronizes store, toggle done, clear completed moves back to archive without vanishing", (t) => {
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-restore-cycle-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
-
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
-
-    const store = { version: 1, activeProfile: "personal", profiles: ["personal"], todos: [] };
-    const archived = [
-      { id: 500, title: "Cycle task", description: "notes", profile: "personal", createdAt: 100, completedAt: 100 }
-    ];
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
-    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
-import QtQuick
-import Quickshell
-import Quickshell.Wayland
-import qs.Commons
-import "plugin" as Plugin
-
-ShellRoot {
-    id: root
-
-    PanelWindow {
-        id: fakeBar
-        anchors { top: true; left: true; right: true }
-        implicitHeight: 30
-        color: "transparent"
-        exclusionMode: ExclusionMode.Ignore
-        WlrLayershell.layer: WlrLayer.Overlay
-
-        Plugin.BarWidget { id: barWidget }
-    }
-
-    Timer {
-        interval: 600; running: true
-        onTriggered: {
-            // Restore from archive
-            barWidget.unarchiveTask(500)
-        }
-    }
-
-    Timer {
-        interval: 1800; running: true
-        onTriggered: {
-            var inMemHas500 = barWidget.store && barWidget.store.todos && barWidget.store.todos.some(function(t) { return t.id === 500 })
-            console.log("[CYCLE] inMemHas500=" + (inMemHas500 ? 1 : 0))
-            // Toggle to done
-            barWidget.toggleTodo(500)
-            var isDone = barWidget.store && barWidget.store.todos && barWidget.store.todos.some(function(t) { return t.id === 500 && t.done })
-            console.log("[CYCLE] isDone=" + (isDone ? 1 : 0))
-        }
-    }
-
-    Timer {
-        interval: 2800; running: true
-        onTriggered: {
-            // Clear completed
-            barWidget.clearCompleted("personal")
-            var inMemActiveCount = barWidget.store ? barWidget.store.todos.length : -1
-            console.log("[CYCLE] inMemActiveCount=" + inMemActiveCount)
-        }
-    }
-
-    Timer {
-        interval: 4000; running: true
-        onTriggered: {
-            console.log("[CYCLE] done=1")
-            Qt.exit(0)
+            root.waitedMs += interval
+            if (root.step === 0) {
+                if ((!barWidget._storeLoaded || !barWidget._archiveLoaded) && root.waitedMs < 4000) return
+                // Open through footer / keyboard action
+                panelContent.openArchiveModal()
+                console.log("[LIFECYCLE] opened=" + (panelContent.showArchiveModal ? 1 : 0))
+                console.log("[LIFECYCLE] modalOpen=" + (panelContent.archiveModal.isOpen ? 1 : 0))
+                console.log("[LIFECYCLE] blocked=" + (panelContent.activeFocusBlocked ? 1 : 0))
+                root.step = 1
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 1) {
+                var modal = panelContent.archiveModal
+                if (modal.filteredArchived.length < 2 && root.waitedMs < 2000) return
+                stop()
+                console.log("[LIFECYCLE] count=" + modal.filteredArchived.length)
+                // Dismiss via handleKey escape
+                modal.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false })
+                console.log("[LIFECYCLE] closed=" + (!panelContent.showArchiveModal ? 1 : 0))
+                console.log("[LIFECYCLE] done=1")
+                Qt.exit(0)
+            }
         }
     }
 }
 `;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 25000,
-      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+      const { output } = await runWindowedHarness(env, sandbox, harnessQml, 20000);
 
-    assert.ok(/\[CYCLE\] done=1/.test(output), "restore-cycle harness did not complete:\n" + output);
-    assert.ok(/\[CYCLE\] inMemHas500=1/.test(output), "unarchiveTask must update barWidget.store in memory:\n" + output);
-    assert.ok(/\[CYCLE\] isDone=1/.test(output), "restored task must be toggleable in memory:\n" + output);
-    assert.ok(/\[CYCLE\] inMemActiveCount=0/.test(output), "clearCompleted must clear task from active store:\n" + output);
+      assert.ok(/\[LIFECYCLE\] done=1/.test(output), "archive lifecycle harness did not complete:\n" + output);
+      assert.ok(
+        !/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output),
+        "harness reported QML errors:\n" + output
+      );
+      assert.ok(/\[LIFECYCLE\] opened=1/.test(output), "openArchiveModal must set showArchiveModal=true:\n" + output);
+      assert.ok(/\[LIFECYCLE\] modalOpen=1/.test(output), "archiveModal must have isOpen=true:\n" + output);
+      assert.ok(/\[LIFECYCLE\] blocked=1/.test(output), "activeFocusBlocked must be true while archive modal is open:\n" + output);
+      assert.ok(/\[LIFECYCLE\] count=2/.test(output), "archived tasks must be loaded:\n" + output);
+      assert.ok(/\[LIFECYCLE\] closed=1/.test(output), "Escape must close archive modal:\n" + output);
+    } finally {
+      env.waylandSession.cleanup();
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+    }
+  });
 
-    const active = JSON.parse(fs.readFileSync(path.join(dataDir, "todos.json"), "utf8"));
-    const archive = JSON.parse(fs.readFileSync(path.join(dataDir, "todos-archive.json"), "utf8"));
-    const activeIds = active.todos.map((x: any) => x.id);
-    const archivedIds = archive.archived.map((x: any) => x.id);
+  test("Quickshell ArchiveModal Hold Delete [local-only]: holding x with auto-repeat typematic events completes purge and deletes from disk", async (t) => {
+    const env = await requireWindowedEnv(t);
+    if (!env) return;
 
-    assert.ok(!activeIds.includes(500), "task 500 must not be in active store after clearCompleted");
-    assert.ok(archivedIds.includes(500), "task 500 MUST be preserved in archive and not vanish!");
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
+    const sandbox = createWindowedSandbox("ardoise-archive-hold-delete-", env.commonsDir, env.uiDir);
+    try {
+      const store = { version: 1, activeProfile: "personal", profiles: ["personal"], todos: [] };
+      const archived = [
+        { id: 700, title: "Purge me with hold", profile: "personal", createdAt: 100, completedAt: 100 }
+      ];
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos.json"), JSON.stringify(store), "utf8");
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived, deleted: [] }), "utf8");
 
-test("Quickshell ArchiveModal Hold Delete [local-only]: holding x with auto-repeat typematic events completes purge and deletes from disk", (t) => {
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
-
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-archive-hold-delete-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
-
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
-
-    const store = { version: 1, activeProfile: "personal", profiles: ["personal"], todos: [] };
-    const archived = [
-      { id: 700, title: "Purge me with hold", profile: "personal", createdAt: 100, completedAt: 100 }
-    ];
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
-    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
+      const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -1978,6 +1605,9 @@ ShellRoot {
     }
 
     property int repeatTicks: 0
+    property int step: 0
+    property int waitedMs: 0
+    property bool diskVerified: false
 
     Timer {
         id: repeatTimer
@@ -1990,116 +1620,108 @@ ShellRoot {
             // Simulate OS typematic repeat: KeyRelease(isAutoRepeat: true) followed by KeyPress(isAutoRepeat: true)
             modal.Keys.onReleased({ key: Qt.Key_X, text: "x", modifiers: 0, accepted: false, isAutoRepeat: true })
             modal.handleKey({ key: Qt.Key_X, text: "x", modifiers: 0, accepted: false, isAutoRepeat: true })
-            if (root.repeatTicks >= 14) {
+            if (root.repeatTicks >= 20 || modal.filteredArchived.length === 0) {
                 repeatTimer.stop()
             }
         }
     }
 
     Timer {
-        interval: 400; running: true
+        interval: 30
+        running: true
+        repeat: true
         onTriggered: {
-            panelContent.openArchiveModal()
-            console.log("[PURGE] modalOpen=" + (panelContent.archiveModal.isOpen ? 1 : 0))
-        }
-    }
-
-    Timer {
-        interval: 800; running: true
-        onTriggered: {
+            root.waitedMs += interval
             var modal = panelContent.archiveModal
-            console.log("[PURGE] initialCount=" + modal.filteredArchived.length)
-            // Initial key press (start charge)
-            modal.handleKey({ key: Qt.Key_X, text: "x", modifiers: 0, accepted: false, isAutoRepeat: false })
-            repeatTimer.start()
-        }
-    }
-
-    Timer {
-        interval: 2400; running: true
-        onTriggered: {
-            var modal = panelContent.archiveModal
-            // After 800ms hold charge completes, task 700 should be purged
-            console.log("[PURGE] remainingCount=" + modal.filteredArchived.length)
-            console.log("[PURGE] done=1")
-            Qt.exit(0)
+            if (root.step === 0) {
+                if ((!barWidget._storeLoaded || !barWidget._archiveLoaded) && root.waitedMs < 4000) return
+                panelContent.openArchiveModal()
+                console.log("[PURGE] modalOpen=" + (modal.isOpen ? 1 : 0))
+                root.step = 1
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 1) {
+                if (modal.filteredArchived.length < 1 && root.waitedMs < 2000) return
+                console.log("[PURGE] initialCount=" + modal.filteredArchived.length)
+                // Initial key press (start charge)
+                modal.handleKey({ key: Qt.Key_X, text: "x", modifiers: 0, accepted: false, isAutoRepeat: false })
+                repeatTimer.start()
+                root.step = 2
+                root.waitedMs = 0
+                return
+            }
+            if (root.step === 2) {
+                if ((modal.filteredArchived.length > 0 || barWidget._archiveOpInFlight) && root.waitedMs < 3500) return
+                repeatTimer.stop()
+                root.step = 3
+                barWidget.readFile(barWidget.archiveFilePath, function(raw) {
+                    if (raw.indexOf("Purge me with hold") === -1 || root.waitedMs >= 4500) {
+                        root.diskVerified = true
+                    } else {
+                        root.step = 2
+                    }
+                })
+                return
+            }
+            if (root.step === 3 && root.diskVerified) {
+                stop()
+                // After 800ms hold charge completes, task 700 should be purged
+                console.log("[PURGE] remainingCount=" + modal.filteredArchived.length)
+                console.log("[PURGE] done=1")
+                Qt.exit(0)
+            }
         }
     }
 }
 `;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 25000,
-      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+      const { output } = await runWindowedHarness(env, sandbox, harnessQml, 25000);
 
-    assert.ok(/\[PURGE\] done=1/.test(output), "archive hold delete harness did not complete:\n" + output);
-    assert.ok(/\[PURGE\] initialCount=1/.test(output), "archive modal must initially show 1 item:\n" + output);
-    assert.ok(/\[PURGE\] remainingCount=0/.test(output), "holding x with auto-repeat must permanently purge task from UI list:\n" + output);
+      assert.ok(/\[PURGE\] done=1/.test(output), "archive hold delete harness did not complete:\n" + output);
+      assert.ok(/\[PURGE\] initialCount=1/.test(output), "archive modal must initially show 1 item:\n" + output);
+      assert.ok(/\[PURGE\] remainingCount=0/.test(output), "holding x with auto-repeat must permanently purge task from UI list:\n" + output);
 
-    const archive = JSON.parse(fs.readFileSync(path.join(dataDir, "todos-archive.json"), "utf8"));
-    const archivedIds = archive.archived.map((x: any) => x.id);
-    assert.ok(!archivedIds.includes(700), "task 700 must be permanently deleted from todos-archive.json on disk");
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
+      const archive = JSON.parse(fs.readFileSync(path.join(sandbox.dataDir, "todos-archive.json"), "utf8"));
+      const archivedIds = archive.archived.map((x: any) => x.id);
+      assert.ok(!archivedIds.includes(700), "task 700 must be permanently deleted from todos-archive.json on disk");
+    } finally {
+      env.waylandSession.cleanup();
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+    }
+  });
 
-test("Quickshell Contextual Menus [local-only]: Panel, Archive, and Git menus share vim/Tab nav, survive hover without breaking bindings, reclaim focus, and activate on Enter", (t) => {
-  // LOCAL-ONLY (mounts real Panel.qml with KeyboardPanel + PanelKeyCatcher).
-  // Guards against:
-  //   1. Mouse hover in ContextActionMenu imperatively overwriting selectedIndex and
-  //      permanently destroying host QML bindings (taskMenuIndex / menuIndex / selectedMenuIndex).
-  //   2. Missing Tab / Shift+Tab wrap-around in task, archive, and git contextual menus
-  //      (or Tab leaking behind the menu into focusSection / switchPanel / Qt focus chain).
-  //   3. Panel.qml / PanelContent.qml swallowing Enter -> Activate when showTaskMenu is true.
-  //   4. Opening a context menu while an input/search field has focus failing to reclaim focus.
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
+  test("Quickshell Contextual Menus [local-only]: Panel, Archive, and Git menus share vim/Tab nav, survive hover without breaking bindings, reclaim focus, and activate on Enter", async (t) => {
+    // LOCAL-ONLY (mounts real Panel.qml with KeyboardPanel + PanelKeyCatcher).
+    // Guards against:
+    //   1. Mouse hover in ContextActionMenu imperatively overwriting selectedIndex and
+    //      permanently destroying host QML bindings (taskMenuIndex / menuIndex / selectedMenuIndex).
+    //   2. Missing Tab / Shift+Tab wrap-around in task, archive, and git contextual menus
+    //      (or Tab leaking behind the menu into focusSection / switchPanel / Qt focus chain).
+    //   3. Panel.qml / PanelContent.qml swallowing Enter -> Activate when showTaskMenu is true.
+    //   4. Opening a context menu while an input/search field has focus failing to reclaim focus.
+    const env = await requireWindowedEnv(t);
+    if (!env) return;
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-ctx-menus-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
+    const sandbox = createWindowedSandbox("ardoise-ctx-menus-", env.commonsDir, env.uiDir);
+    try {
+      const store = {
+        version: 1,
+        activeProfile: "personal",
+        profiles: ["personal"],
+        todos: [
+          { id: 10, title: "Task with notes", description: "Some notes", profile: "personal", done: false, createdAt: 1000, location: { localPath: "/tmp" } },
+          { id: 11, title: "Second task", description: "", profile: "personal", done: false, createdAt: 1001 }
+        ]
+      };
+      const archived = [
+        { id: 20, title: "Archived alpha", description: "Old notes", profile: "personal", done: true, createdAt: 900, completedAt: 950 },
+        { id: 21, title: "Archived beta", description: "", profile: "personal", done: true, createdAt: 901, completedAt: 951 }
+      ];
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos.json"), JSON.stringify(store), "utf8");
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived, deleted: [] }), "utf8");
 
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
-    const store = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal"],
-      todos: [
-        { id: 10, title: "Task with notes", description: "Some notes", profile: "personal", done: false, createdAt: 1000, location: { localPath: "/tmp" } },
-        { id: 11, title: "Second task", description: "", profile: "personal", done: false, createdAt: 1001 }
-      ]
-    };
-    const archived = [
-      { id: 20, title: "Archived alpha", description: "Old notes", profile: "personal", done: true, createdAt: 900, completedAt: 950 },
-      { id: 21, title: "Archived beta", description: "", profile: "personal", done: true, createdAt: 901, completedAt: 951 }
-    ];
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store, null, 2), "utf8");
-    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived }, null, 2), "utf8");
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
+      const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -2149,278 +1771,266 @@ ShellRoot {
         Qt.exit(code)
     }
 
-    Timer {
-        interval: 200; running: true
-        onTriggered: {
-            ardoisePanel.open()
-        }
-    }
+    property int step: 0
+    property int waitedMs: 0
 
     Timer {
-        interval: 700; running: true
+        interval: 25
+        running: true
+        repeat: true
         onTriggered: {
+            root.waitedMs += interval
             var pc = ardoisePanel.panelContent
             var kc = ardoisePanel.keyCatcher
-            var tm = pc.taskMenu
 
-            // ---- 1. Default Panel Task Context Menu ----
-            pc.focusSection = "input"
-            pc.focusInputField()
-            // Opening task menu via right-click path while input has focus must reclaim focus
-            pc.openTaskMenuAt(0, 140, 140)
-            if (!pc.showTaskMenu) { fail(101, "openTaskMenuAt failed to open task menu"); return }
-            if (pc.activeFocusBlocked || kc.blocked) { fail(102, "openTaskMenuAt failed to clear activeFocusBlocked"); return }
-
-            var tmLen = pc.taskMenuItems.length
-            if (tmLen < 5) { fail(103, "expected >= 5 task menu items, got " + tmLen); return }
-
-            // Simulate mouse hover via selectionRequested (must NOT destroy binding!)
-            tm.selectionRequested(2)
-            if (pc.taskMenuIndex !== 2 || tm.selectedIndex !== 2) {
-                fail(104, "task menu hover desynced: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+            if (root.step === 0) {
+                if ((!barWidget._storeLoaded || !barWidget._archiveLoaded) && root.waitedMs < 4000) return
+                ardoisePanel.open()
+                root.step = 1
+                root.waitedMs = 0
+                return
             }
 
-            // Vim j / k through real PanelKeyCatcher signals must update BOTH host and menu.selectedIndex
-            kc.moveRequested(0, 1)
-            if (pc.taskMenuIndex !== 3 || tm.selectedIndex !== 3) {
-                fail(105, "task menu j after hover failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
-            }
-            kc.moveRequested(0, -1)
-            if (pc.taskMenuIndex !== 2 || tm.selectedIndex !== 2) {
-                fail(106, "task menu k after hover failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
-            }
+            if (root.step === 1) {
+                if ((!pc || pc.filteredTodos.length < 2) && root.waitedMs < 2000) return
+                var tm = pc.taskMenu
 
-            // g / G jump first / last
-            kc.textKey("G", 0)
-            if (pc.taskMenuIndex !== tmLen - 1 || tm.selectedIndex !== tmLen - 1) {
-                fail(107, "task menu G failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
-            }
+                // ---- 1. Default Panel Task Context Menu ----
+                pc.focusSection = "input"
+                pc.focusInputField()
+                // Opening task menu via right-click path while input has focus must reclaim focus
+                pc.openTaskMenuAt(0, 140, 140)
+                if (!pc.showTaskMenu) { fail(101, "openTaskMenuAt failed to open task menu"); return }
+                if (pc.activeFocusBlocked || kc.blocked) { fail(102, "openTaskMenuAt failed to clear activeFocusBlocked"); return }
 
-            // Tab wraps from last -> 0 without moving focusSection or switching bar panels
-            kc.tabRequested(1)
-            if (pc.taskMenuIndex !== 0 || tm.selectedIndex !== 0) {
-                fail(108, "task menu Tab wrap failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
-            }
-            if (pc.focusSection !== "tasks" || root.panelSwitched !== 0) {
-                fail(109, "task menu Tab leaked to panel: section=" + pc.focusSection + " switched=" + root.panelSwitched); return
-            }
+                var tmLen = pc.taskMenuItems.length
+                if (tmLen < 5) { fail(103, "expected >= 5 task menu items, got " + tmLen); return }
 
-            // Shift+Tab wraps from 0 -> last
-            kc.tabRequested(-1)
-            if (pc.taskMenuIndex !== tmLen - 1 || tm.selectedIndex !== tmLen - 1) {
-                fail(110, "task menu Shift+Tab wrap failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
-            }
+                // Simulate mouse hover via selectionRequested (must NOT destroy binding!)
+                tm.selectionRequested(2)
+                if (pc.taskMenuIndex !== 2 || tm.selectedIndex !== 2) {
+                    fail(104, "task menu hover desynced: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+                }
 
-            // Enter (returnRequested + activateRequested through real Panel.qml!) must activate item 0
-            kc.textKey("g", 0)
-            if (pc.taskMenuIndex !== 0 || tm.selectedIndex !== 0) {
-                fail(111, "task menu g failed"); return
-            }
-            kc.returnRequested()
-            kc.activateRequested(0)
-            if (pc.showTaskMenu) {
-                fail(112, "Enter (returnRequested + activateRequested) was swallowed in Panel.qml task menu!"); return
-            }
-            console.log("[CTX] panel=1")
+                // Vim j / k through real PanelKeyCatcher signals must update BOTH host and menu.selectedIndex
+                kc.moveRequested(0, 1)
+                if (pc.taskMenuIndex !== 3 || tm.selectedIndex !== 3) {
+                    fail(105, "task menu j after hover failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+                }
+                kc.moveRequested(0, -1)
+                if (pc.taskMenuIndex !== 2 || tm.selectedIndex !== 2) {
+                    fail(106, "task menu k after hover failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+                }
 
-            // ---- 2. Archive Modal Context Menu ----
-            pc.openArchiveModal()
-        }
-    }
+                // g / G jump first / last
+                kc.textKey("G", 0)
+                if (pc.taskMenuIndex !== tmLen - 1 || tm.selectedIndex !== tmLen - 1) {
+                    fail(107, "task menu G failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+                }
 
-    Timer {
-        interval: 1200; running: true
-        onTriggered: {
-            var pc = ardoisePanel.panelContent
-            var am = pc.archiveModal
-            var acm = am.contextMenu
+                // Tab wraps from last -> 0 without moving focusSection or switching bar panels
+                kc.tabRequested(1)
+                if (pc.taskMenuIndex !== 0 || tm.selectedIndex !== 0) {
+                    fail(108, "task menu Tab wrap failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+                }
+                if (pc.focusSection !== "tasks" || root.panelSwitched !== 0) {
+                    fail(109, "task menu Tab leaked to panel: section=" + pc.focusSection + " switched=" + root.panelSwitched); return
+                }
 
-            if (!am.isOpen) { fail(120, "ArchiveModal failed to open"); return }
-            am.activateSearch()
-            am.openMenuAt(0, 140, 140)
-            if (!am.showMenu) { fail(121, "ArchiveModal openMenuAt failed"); return }
+                // Shift+Tab wraps from 0 -> last
+                kc.tabRequested(-1)
+                if (pc.taskMenuIndex !== tmLen - 1 || tm.selectedIndex !== tmLen - 1) {
+                    fail(110, "task menu Shift+Tab wrap failed: host=" + pc.taskMenuIndex + " menu=" + tm.selectedIndex); return
+                }
 
-            var amLen = am.menuItems.length
-            if (amLen < 5) { fail(122, "expected >= 5 archive menu items, got " + amLen); return }
+                // Enter (returnRequested + activateRequested through real Panel.qml!) must activate item 0
+                kc.textKey("g", 0)
+                if (pc.taskMenuIndex !== 0 || tm.selectedIndex !== 0) {
+                    fail(111, "task menu g failed"); return
+                }
+                kc.returnRequested()
+                kc.activateRequested(0)
+                if (pc.showTaskMenu) {
+                    fail(112, "Enter (returnRequested + activateRequested) was swallowed in Panel.qml task menu!"); return
+                }
+                console.log("[CTX] panel=1")
 
-            // Hover then vim + Tab nav (must keep host menuIndex and contextMenu.selectedIndex synced)
-            acm.selectionRequested(2)
-            if (am.menuIndex !== 2 || acm.selectedIndex !== 2) {
-                fail(123, "archive menu hover desynced: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
-            }
-
-            var evJ = { key: Qt.Key_J, text: "j", modifiers: 0, accepted: false, isAutoRepeat: false }
-            am.handleKey(evJ)
-            if (!evJ.accepted || am.menuIndex !== 3 || acm.selectedIndex !== 3) {
-                fail(124, "archive menu j failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+                // ---- 2. Archive Modal Context Menu ----
+                pc.openArchiveModal()
+                root.step = 2
+                root.waitedMs = 0
+                return
             }
 
-            var evK = { key: Qt.Key_K, text: "k", modifiers: 0, accepted: false, isAutoRepeat: false }
-            am.handleKey(evK)
-            if (!evK.accepted || am.menuIndex !== 2 || acm.selectedIndex !== 2) {
-                fail(125, "archive menu k failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            if (root.step === 2) {
+                var am = pc.archiveModal
+                var acm = am.contextMenu
+                if ((!am.isOpen || am.filteredArchived.length < 2) && root.waitedMs < 2000) return
+                if (!am.isOpen) { fail(120, "ArchiveModal failed to open"); return }
+
+                am.activateSearch()
+                am.openMenuAt(0, 140, 140)
+                if (!am.showMenu) { fail(121, "ArchiveModal openMenuAt failed"); return }
+
+                var amLen = am.menuItems.length
+                if (amLen < 5) { fail(122, "expected >= 5 archive menu items, got " + amLen); return }
+
+                // Hover then vim + Tab nav (must keep host menuIndex and contextMenu.selectedIndex synced)
+                acm.selectionRequested(2)
+                if (am.menuIndex !== 2 || acm.selectedIndex !== 2) {
+                    fail(123, "archive menu hover desynced: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+                }
+
+                var evJ = { key: Qt.Key_J, text: "j", modifiers: 0, accepted: false, isAutoRepeat: false }
+                am.handleKey(evJ)
+                if (!evJ.accepted || am.menuIndex !== 3 || acm.selectedIndex !== 3) {
+                    fail(124, "archive menu j failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+                }
+
+                var evK = { key: Qt.Key_K, text: "k", modifiers: 0, accepted: false, isAutoRepeat: false }
+                am.handleKey(evK)
+                if (!evK.accepted || am.menuIndex !== 2 || acm.selectedIndex !== 2) {
+                    fail(125, "archive menu k failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+                }
+
+                var evG = { key: Qt.Key_G, text: "G", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false }
+                am.handleKey(evG)
+                if (am.menuIndex !== amLen - 1 || acm.selectedIndex !== amLen - 1) {
+                    fail(126, "archive menu G failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+                }
+
+                // Tab wraps from last -> 0 and MUST accept event so Qt focus traversal never steals focus
+                var evTab = { key: Qt.Key_Tab, text: "", modifiers: 0, accepted: false, isAutoRepeat: false }
+                am.handleKey(evTab)
+                if (!evTab.accepted || am.menuIndex !== 0 || acm.selectedIndex !== 0) {
+                    fail(127, "archive menu Tab wrap failed: accepted=" + evTab.accepted + " host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+                }
+
+                // Backtab / Shift+Tab wraps from 0 -> last
+                var evBacktab = { key: Qt.Key_Backtab, text: "", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false }
+                am.handleKey(evBacktab)
+                if (!evBacktab.accepted || am.menuIndex !== amLen - 1 || acm.selectedIndex !== amLen - 1) {
+                    fail(128, "archive menu Shift+Tab wrap failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+                }
+
+                // Unhandled key must still be accepted (swallowed)
+                var evStray = { key: Qt.Key_Z, text: "z", modifiers: 0, accepted: false, isAutoRepeat: false }
+                am.handleKey(evStray)
+                if (!evStray.accepted || !am.showMenu) {
+                    fail(129, "archive menu failed to swallow stray key"); return
+                }
+
+                // q dismisses menu without closing ArchiveModal
+                am.handleKey({ key: Qt.Key_Q, text: "q", modifiers: 0, accepted: false, isAutoRepeat: false })
+                if (am.showMenu || !am.isOpen) {
+                    fail(130, "archive menu q failed to dismiss only the menu"); return
+                }
+
+                // Reopen with K, jump to first (restore), activate with Enter
+                am.handleKey({ key: Qt.Key_K, text: "K", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
+                if (!am.showMenu || am.menuIndex !== 0 || acm.selectedIndex !== 0) {
+                    fail(131, "archive menu reopen via K failed: show=" + am.showMenu + " host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+                }
+                am.handleKey({ key: Qt.Key_Return, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
+                if (am.showMenu) {
+                    fail(132, "archive menu Enter failed to activate & close"); return
+                }
+                am.close()
+                console.log("[CTX] archive=1")
+
+                // ---- 3. Git Modal Context Menu (GitContextMenu -> ContextActionMenu) ----
+                pc.showGitModal = true
+                root.step = 3
+                root.waitedMs = 0
+                return
             }
 
-            var evG = { key: Qt.Key_G, text: "G", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false }
-            am.handleKey(evG)
-            if (am.menuIndex !== amLen - 1 || acm.selectedIndex !== amLen - 1) {
-                fail(126, "archive menu G failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
+            if (root.step === 3) {
+                var gm = pc.gitModal
+                var gcm = gm.contextMenu
+                if (!gm.isOpen && root.waitedMs < 2000) return
+                stop()
+                if (!gm.isOpen) { fail(140, "GitModal failed to open"); return }
+
+                gcm.open({ hash: "abcdef1234567890", shortHash: "abcdef1", cleanMessage: "Snap", deviceName: "dev" }, 120, 120)
+                if (!gcm.isOpen) { fail(141, "GitContextMenu failed to open"); return }
+                if (gcm.card.width <= 0 || gcm.card.height <= 0) {
+                    fail(142, "GitContextMenu card size invalid: " + gcm.card.width + "x" + gcm.card.height); return
+                }
+
+                var gLen = gcm.menuItems.length
+                gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false, isAutoRepeat: false })
+                if (gcm.selectedMenuIndex !== 1) { fail(143, "GitContextMenu j failed: " + gcm.selectedMenuIndex); return }
+
+                gm.handleKey({ key: Qt.Key_G, text: "G", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
+                if (gcm.selectedMenuIndex !== gLen - 1) { fail(144, "GitContextMenu G failed: " + gcm.selectedMenuIndex); return }
+
+                gm.handleKey({ key: Qt.Key_Tab, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
+                if (gcm.selectedMenuIndex !== 0) { fail(145, "GitContextMenu Tab wrap failed: " + gcm.selectedMenuIndex); return }
+
+                gm.handleKey({ key: Qt.Key_Backtab, text: "", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
+                if (gcm.selectedMenuIndex !== gLen - 1) { fail(146, "GitContextMenu Shift+Tab wrap failed: " + gcm.selectedMenuIndex); return }
+
+                gm.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
+                if (gcm.isOpen || !gm.isOpen) { fail(147, "GitContextMenu Esc failed to dismiss only menu"); return }
+
+                console.log("[CTX] git=1")
+                console.log("[CTX] done=1")
+                Qt.exit(0)
             }
-
-            // Tab wraps from last -> 0 and MUST accept event so Qt focus traversal never steals focus
-            var evTab = { key: Qt.Key_Tab, text: "", modifiers: 0, accepted: false, isAutoRepeat: false }
-            am.handleKey(evTab)
-            if (!evTab.accepted || am.menuIndex !== 0 || acm.selectedIndex !== 0) {
-                fail(127, "archive menu Tab wrap failed: accepted=" + evTab.accepted + " host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
-            }
-
-            // Backtab / Shift+Tab wraps from 0 -> last
-            var evBacktab = { key: Qt.Key_Backtab, text: "", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false }
-            am.handleKey(evBacktab)
-            if (!evBacktab.accepted || am.menuIndex !== amLen - 1 || acm.selectedIndex !== amLen - 1) {
-                fail(128, "archive menu Shift+Tab wrap failed: host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
-            }
-
-            // Unhandled key must still be accepted (swallowed)
-            var evStray = { key: Qt.Key_Z, text: "z", modifiers: 0, accepted: false, isAutoRepeat: false }
-            am.handleKey(evStray)
-            if (!evStray.accepted || !am.showMenu) {
-                fail(129, "archive menu failed to swallow stray key"); return
-            }
-
-            // q dismisses menu without closing ArchiveModal
-            am.handleKey({ key: Qt.Key_Q, text: "q", modifiers: 0, accepted: false, isAutoRepeat: false })
-            if (am.showMenu || !am.isOpen) {
-                fail(130, "archive menu q failed to dismiss only the menu"); return
-            }
-
-            // Reopen with K, jump to first (restore), activate with Enter
-            am.handleKey({ key: Qt.Key_K, text: "K", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
-            if (!am.showMenu || am.menuIndex !== 0 || acm.selectedIndex !== 0) {
-                fail(131, "archive menu reopen via K failed: show=" + am.showMenu + " host=" + am.menuIndex + " menu=" + acm.selectedIndex); return
-            }
-            am.handleKey({ key: Qt.Key_Return, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
-            if (am.showMenu) {
-                fail(132, "archive menu Enter failed to activate & close"); return
-            }
-            am.close()
-            console.log("[CTX] archive=1")
-
-            // ---- 3. Git Modal Context Menu (GitContextMenu -> ContextActionMenu) ----
-            pc.showGitModal = true
-        }
-    }
-
-    Timer {
-        interval: 1700; running: true
-        onTriggered: {
-            var pc = ardoisePanel.panelContent
-            var gm = pc.gitModal
-            var gcm = gm.contextMenu
-            if (!gm.isOpen) { fail(140, "GitModal failed to open"); return }
-
-            gcm.open({ hash: "abcdef1234567890", shortHash: "abcdef1", cleanMessage: "Snap", deviceName: "dev" }, 120, 120)
-            if (!gcm.isOpen) { fail(141, "GitContextMenu failed to open"); return }
-            if (gcm.card.width <= 0 || gcm.card.height <= 0) {
-                fail(142, "GitContextMenu card size invalid: " + gcm.card.width + "x" + gcm.card.height); return
-            }
-
-            var gLen = gcm.menuItems.length
-            gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false, isAutoRepeat: false })
-            if (gcm.selectedMenuIndex !== 1) { fail(143, "GitContextMenu j failed: " + gcm.selectedMenuIndex); return }
-
-            gm.handleKey({ key: Qt.Key_G, text: "G", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
-            if (gcm.selectedMenuIndex !== gLen - 1) { fail(144, "GitContextMenu G failed: " + gcm.selectedMenuIndex); return }
-
-            gm.handleKey({ key: Qt.Key_Tab, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
-            if (gcm.selectedMenuIndex !== 0) { fail(145, "GitContextMenu Tab wrap failed: " + gcm.selectedMenuIndex); return }
-
-            gm.handleKey({ key: Qt.Key_Backtab, text: "", modifiers: Qt.ShiftModifier, accepted: false, isAutoRepeat: false })
-            if (gcm.selectedMenuIndex !== gLen - 1) { fail(146, "GitContextMenu Shift+Tab wrap failed: " + gcm.selectedMenuIndex); return }
-
-            gm.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false, isAutoRepeat: false })
-            if (gcm.isOpen || !gm.isOpen) { fail(147, "GitContextMenu Esc failed to dismiss only menu"); return }
-
-            console.log("[CTX] git=1")
-            console.log("[CTX] done=1")
-            Qt.exit(0)
         }
     }
 }
 `;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 25000,
-      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+      const { qsResult, output } = await runWindowedHarness(env, sandbox, harnessQml, 25000);
 
-    assert.equal(qsResult.status, 0, "contextual menus harness exited non-zero (" + qsResult.status + "):\n" + output);
-    assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
-    assert.ok(/\[CTX\] panel=1/.test(output), "default panel task context menu checks did not pass:\n" + output);
-    assert.ok(/\[CTX\] archive=1/.test(output), "archive modal context menu checks did not pass:\n" + output);
-    assert.ok(/\[CTX\] git=1/.test(output), "git modal context menu checks did not pass:\n" + output);
-    assert.ok(/\[CTX\] done=1/.test(output), "contextual menus harness did not finish:\n" + output);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test("Quickshell QuickAdd Draft Clear [local-only]: Ctrl+Backspace and Ctrl+Delete reset draft from title, notes, and normal mode while preserving Edit Mode and sub-modals", (t) => {
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found");
-    return;
-  }
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) {
-      throw new Error("Omarchy shell Commons/Ui modules must be provided in CI (OMARCHY_PATH=" + omarchyPath + ")");
+      assert.equal(qsResult.status, 0, "contextual menus harness exited non-zero (" + qsResult.status + "):\n" + output);
+      assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
+      assert.ok(/\[CTX\] panel=1/.test(output), "default panel task context menu checks did not pass:\n" + output);
+      assert.ok(/\[CTX\] archive=1/.test(output), "archive modal context menu checks did not pass:\n" + output);
+      assert.ok(/\[CTX\] git=1/.test(output), "git modal context menu checks did not pass:\n" + output);
+      assert.ok(/\[CTX\] done=1/.test(output), "contextual menus harness did not finish:\n" + output);
+    } finally {
+      env.waylandSession.cleanup();
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
     }
-    t.skip("Omarchy shell Commons/Ui modules not found");
-    return;
-  }
+  });
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-quickadd-clear-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
+  test("Quickshell QuickAdd Draft Clear [local-only]: Ctrl+Backspace and Ctrl+Delete reset draft from title, notes, and normal mode while preserving Edit Mode and sub-modals", async (t) => {
+    const env = await requireWindowedEnv(t);
+    if (!env) return;
 
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(dataDir, "todos.json"),
-      JSON.stringify({
-        version: 1,
-        activeProfile: "personal",
-        profiles: ["personal", "work"],
-        todos: [
-          {
-            id: 42,
-            title: "Existing task to edit",
-            description: "Existing task notes",
-            profile: "work",
-            tags: ["ops"],
-            done: false,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          }
-        ]
-      }),
-      "utf8"
-    );
-    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify({ version: 1, archived: [], deleted: [] }), "utf8");
+    const sandbox = createWindowedSandbox("ardoise-quickadd-clear-", env.commonsDir, env.uiDir);
+    try {
+      fs.writeFileSync(
+        path.join(sandbox.dataDir, "todos.json"),
+        JSON.stringify({
+          version: 1,
+          activeProfile: "personal",
+          profiles: ["personal", "work"],
+          todos: [
+            {
+              id: 42,
+              title: "Existing task to edit",
+              description: "Existing task notes",
+              profile: "work",
+              tags: ["ops"],
+              done: false,
+              createdAt: Date.now(),
+              updatedAt: Date.now()
+            }
+          ]
+        }),
+        "utf8"
+      );
+      fs.writeFileSync(
+        path.join(sandbox.dataDir, "todos-archive.json"),
+        JSON.stringify({ version: 1, archived: [], deleted: [] }),
+        "utf8"
+      );
 
-    const harnessQml = `//@ pragma OmarchyLoadPatch
+      const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import "plugin" as Plugin
@@ -2438,7 +2048,7 @@ ShellRoot {
     }
 
     Timer {
-        interval: 250
+        interval: 150
         running: true
         repeat: false
         onTriggered: {
@@ -2679,115 +2289,88 @@ ShellRoot {
     }
 }
 `;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 20000,
-      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+      const { qsResult, output } = await runWindowedHarness(env, sandbox, harnessQml, 20000);
 
-    assert.equal(qsResult.status, 0, "QuickAdd draft-clear harness exited non-zero (" + qsResult.status + "):\n" + output);
-    assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
-    assert.ok(/\[QACLR\] title=1/.test(output), "title Ctrl+Backspace/Delete check failed:\n" + output);
-    assert.ok(/\[QACLR\] notes=1/.test(output), "notes inner TextArea Ctrl+Backspace/Delete check failed:\n" + output);
-    assert.ok(/\[QACLR\] normal=1/.test(output), "card normal-mode Ctrl+Backspace/Delete check failed:\n" + output);
-    assert.ok(/\[QACLR\] optionOnly=1/.test(output), "option/error-only clear check failed:\n" + output);
-    assert.ok(/\[QACLR\] submodalGuard=1/.test(output), "sub-modal guard check failed:\n" + output);
-    assert.ok(/\[QACLR\] editGuard=1/.test(output), "Edit Mode guard check failed:\n" + output);
-    assert.ok(/\[QACLR\] panelNotesDefault=1/.test(output), "standalone TaskNotesArea default check failed:\n" + output);
-    assert.ok(/\[QACLR\] realKeyDispatch=1/.test(output), "real Qt6 QKeyEvent dispatch check did not pass:\n" + output);
-    assert.ok(/\[QACLR\] done=1/.test(output), "QuickAdd draft-clear harness did not finish:\n" + output);
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
+      assert.equal(qsResult.status, 0, "QuickAdd draft-clear harness exited non-zero (" + qsResult.status + "):\n" + output);
+      assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
+      assert.ok(/\[QACLR\] title=1/.test(output), "title Ctrl+Backspace/Delete check failed:\n" + output);
+      assert.ok(/\[QACLR\] notes=1/.test(output), "notes inner TextArea Ctrl+Backspace/Delete check failed:\n" + output);
+      assert.ok(/\[QACLR\] normal=1/.test(output), "card normal-mode Ctrl+Backspace/Delete check failed:\n" + output);
+      assert.ok(/\[QACLR\] optionOnly=1/.test(output), "option/error-only clear check failed:\n" + output);
+      assert.ok(/\[QACLR\] submodalGuard=1/.test(output), "sub-modal guard check failed:\n" + output);
+      assert.ok(/\[QACLR\] editGuard=1/.test(output), "Edit Mode guard check failed:\n" + output);
+      assert.ok(/\[QACLR\] panelNotesDefault=1/.test(output), "standalone TaskNotesArea default check failed:\n" + output);
+      assert.ok(/\[QACLR\] realKeyDispatch=1/.test(output), "real Qt6 QKeyEvent dispatch check did not pass:\n" + output);
+      assert.ok(/\[QACLR\] done=1/.test(output), "QuickAdd draft-clear harness did not finish:\n" + output);
+    } finally {
+      env.waylandSession.cleanup();
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+    }
+  });
 
-test("Quickshell Panel Uniform Sizing, GitModal Race-Free Inspect/Rollback & ArchiveModal Two-Stage Search [local-only]", (t) => {
-  if (!waylandSession) {
-    t.skip(waylandSkipReason || "local-only: no Wayland compositor available");
-    return;
-  }
-  const quickshellPath = findOnPath("quickshell");
-  if (!quickshellPath) {
-    t.skip("quickshell binary not found on system PATH");
-    return;
-  }
-  const omarchyPath = process.env.OMARCHY_PATH || "/usr/share/omarchy";
-  const commonsDir = path.join(omarchyPath, "shell", "Commons");
-  const uiDir = path.join(omarchyPath, "shell", "Ui");
-  if (!fs.existsSync(commonsDir) || !fs.existsSync(uiDir)) {
-    if (process.env.CI) throw new Error("Omarchy shell Commons/Ui modules must be provided in CI");
-    t.skip("Omarchy shell Commons/Ui modules not found at " + omarchyPath);
-    return;
-  }
+  test("Quickshell Panel Uniform Sizing, GitModal Race-Free Inspect/Rollback & ArchiveModal Two-Stage Search [local-only]", async (t) => {
+    const env = await requireWindowedEnv(t);
+    if (!env) return;
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-panel-git-size-"));
-  try {
-    fs.symlinkSync(commonsDir, path.join(tmpDir, "Commons"));
-    fs.symlinkSync(uiDir, path.join(tmpDir, "Ui"));
-    fs.symlinkSync(repoDir, path.join(tmpDir, "plugin"));
+    const sandbox = createWindowedSandbox("ardoise-panel-git-size-", env.commonsDir, env.uiDir);
+    try {
+      // Seed a real Git repo with 3 commits, including Commit 1 WITHOUT todos-archive.json
+      await spawnAsync("git", ["init", "-b", "main", sandbox.dataDir]);
+      await spawnAsync("git", ["-C", sandbox.dataDir, "config", "user.name", "TestUser"]);
+      await spawnAsync("git", ["-C", sandbox.dataDir, "config", "user.email", "test@example.com"]);
+      await spawnAsync("git", ["-C", sandbox.dataDir, "config", "commit.gpgsign", "false"]);
 
-    const dataDir = path.join(tmpDir, ".config", "omarchy", "tablerase.ardoise");
-    fs.mkdirSync(dataDir, { recursive: true });
+      const store1 = {
+        version: 1,
+        activeProfile: "personal",
+        profiles: ["personal", "emptyprof"],
+        todos: [
+          { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
+          { id: 20, title: "Commit 1 task B", description: "", profile: "personal", done: false, createdAt: 1001 }
+        ]
+      };
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos.json"), JSON.stringify(store1, null, 2) + "\n", "utf8");
+      await spawnAsync("git", ["-C", sandbox.dataDir, "add", "todos.json"]);
+      await spawnAsync("git", ["-C", sandbox.dataDir, "commit", "-m", "[omarchy] Initial tasks (2 pending)"]);
+      const hash1 = (await spawnAsync("git", ["-C", sandbox.dataDir, "rev-parse", "HEAD"])).stdout.trim();
 
-    // Seed a real Git repo with 3 commits, including Commit 1 WITHOUT todos-archive.json
-    spawnSync("git", ["init", "-b", "main", dataDir]);
-    spawnSync("git", ["-C", dataDir, "config", "user.name", "TestUser"]);
-    spawnSync("git", ["-C", dataDir, "config", "user.email", "test@example.com"]);
-    spawnSync("git", ["-C", dataDir, "config", "commit.gpgsign", "false"]);
+      const store2 = {
+        version: 1,
+        activeProfile: "personal",
+        profiles: ["personal", "emptyprof"],
+        todos: [
+          { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
+          { id: 30, title: "Commit 2 task C", description: "", profile: "personal", done: false, createdAt: 1002, dueDate: "2026-11-01T23:59:00.000Z" }
+        ]
+      };
+      const arc2 = {
+        version: 1,
+        archived: [{ id: 40, title: "Archived item", profile: "personal", createdAt: 900, completedAt: 1002 }],
+        deleted: [{ id: 20, title: "Commit 1 task B", profile: "personal", createdAt: 1001, deletedAt: 1002 }]
+      };
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos.json"), JSON.stringify(store2, null, 2) + "\n", "utf8");
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos-archive.json"), JSON.stringify(arc2, null, 2) + "\n", "utf8");
+      await spawnAsync("git", ["-C", sandbox.dataDir, "add", "todos.json", "todos-archive.json"]);
+      await spawnAsync("git", ["-C", sandbox.dataDir, "commit", "-m", "[omarchy] Add #personal task (2 pending)"]);
+      const hash2 = (await spawnAsync("git", ["-C", sandbox.dataDir, "rev-parse", "HEAD"])).stdout.trim();
 
-    const store1 = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal", "emptyprof"],
-      todos: [
-        { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
-        { id: 20, title: "Commit 1 task B", description: "", profile: "personal", done: false, createdAt: 1001 }
-      ]
-    };
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store1, null, 2) + "\n", "utf8");
-    spawnSync("git", ["-C", dataDir, "add", "todos.json"]);
-    spawnSync("git", ["-C", dataDir, "commit", "-m", "[omarchy] Initial tasks (2 pending)"]);
-    const hash1 = spawnSync("git", ["-C", dataDir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
+      const store3 = {
+        version: 1,
+        activeProfile: "personal",
+        profiles: ["personal", "emptyprof"],
+        todos: [
+          { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
+          { id: 30, title: "Commit 2 task C", description: "", profile: "personal", done: false, createdAt: 1002, dueDate: "2026-11-05T23:59:00.000Z" },
+          { id: 50, title: "Commit 3 task D", description: "", profile: "personal", done: false, createdAt: 1003 }
+        ]
+      };
+      fs.writeFileSync(path.join(sandbox.dataDir, "todos.json"), JSON.stringify(store3, null, 2) + "\n", "utf8");
+      await spawnAsync("git", ["-C", sandbox.dataDir, "add", "todos.json", "todos-archive.json"]);
+      await spawnAsync("git", ["-C", sandbox.dataDir, "commit", "-m", "[omarchy] Update #personal task (3 pending)"]);
+      const hash3 = (await spawnAsync("git", ["-C", sandbox.dataDir, "rev-parse", "HEAD"])).stdout.trim();
 
-    const store2 = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal", "emptyprof"],
-      todos: [
-        { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
-        { id: 30, title: "Commit 2 task C", description: "", profile: "personal", done: false, createdAt: 1002, dueDate: "2026-11-01T23:59:00.000Z" }
-      ]
-    };
-    const arc2 = {
-      version: 1,
-      archived: [{ id: 40, title: "Archived item", profile: "personal", createdAt: 900, completedAt: 1002 }],
-      deleted: [{ id: 20, title: "Commit 1 task B", profile: "personal", createdAt: 1001, deletedAt: 1002 }]
-    };
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store2, null, 2) + "\n", "utf8");
-    fs.writeFileSync(path.join(dataDir, "todos-archive.json"), JSON.stringify(arc2, null, 2) + "\n", "utf8");
-    spawnSync("git", ["-C", dataDir, "add", "todos.json", "todos-archive.json"]);
-    spawnSync("git", ["-C", dataDir, "commit", "-m", "[omarchy] Add #personal task (2 pending)"]);
-    const hash2 = spawnSync("git", ["-C", dataDir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-
-    const store3 = {
-      version: 1,
-      activeProfile: "personal",
-      profiles: ["personal", "emptyprof"],
-      todos: [
-        { id: 10, title: "Commit 1 task A", description: "", profile: "personal", done: false, createdAt: 1000 },
-        { id: 30, title: "Commit 2 task C", description: "", profile: "personal", done: false, createdAt: 1002, dueDate: "2026-11-05T23:59:00.000Z" },
-        { id: 50, title: "Commit 3 task D", description: "", profile: "personal", done: false, createdAt: 1003 }
-      ]
-    };
-    fs.writeFileSync(path.join(dataDir, "todos.json"), JSON.stringify(store3, null, 2) + "\n", "utf8");
-    spawnSync("git", ["-C", dataDir, "add", "todos.json", "todos-archive.json"]);
-    spawnSync("git", ["-C", dataDir, "commit", "-m", "[omarchy] Update #personal task (3 pending)"]);
-    const hash3 = spawnSync("git", ["-C", dataDir, "rev-parse", "HEAD"], { encoding: "utf8" }).stdout.trim();
-
-    const harnessQml = `//@ pragma OmarchyLoadPatch
+      const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import Quickshell.Wayland
@@ -2801,6 +2384,7 @@ ShellRoot {
     property string hash1: ${JSON.stringify(hash1)}
     property string hash2: ${JSON.stringify(hash2)}
     property string hash3: ${JSON.stringify(hash3)}
+    property bool rollbackCompleted: false
     property bool rollbackSawSuccess: false
     property string rollbackHashSeen: ""
 
@@ -2844,6 +2428,7 @@ ShellRoot {
         function onGitRollbackCompleted(hash, message, success) {
             root.rollbackSawSuccess = success
             root.rollbackHashSeen = hash
+            root.rollbackCompleted = true
         }
     }
 
@@ -2871,194 +2456,187 @@ ShellRoot {
 
     property int baseW: 0
     property int baseH: 0
+    property int step: 0
+    property int waitedMs: 0
 
     Timer {
-        id: step1
-        interval: 600
+        interval: 30
         running: true
+        repeat: true
         onTriggered: {
-            todoPanel.open()
+            root.waitedMs += interval
             var kp = todoPanel.keyboardPanel
             var pc = todoPanel.panelContent
-            root.baseW = kp.contentWidth
-            root.baseH = kp.contentHeight
-
-            if (root.baseW <= 0 || root.baseH <= 0) {
-                fail(101, "Invalid panel dimensions: " + root.baseW + "x" + root.baseH); return
-            }
-
-            // 1. Switching to an empty profile must NOT resize the panel
-            pc.currentFilter = "emptyprof"
-            if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
-                fail(102, "Panel resized on empty profile tab: " + kp.contentWidth + "x" + kp.contentHeight + " vs " + root.baseW + "x" + root.baseH); return
-            }
-
-            // 2. Opening GitModal + Search + Warning banner must NOT resize panel
-            pc.showGitModal = true
-            var gm = pc.gitModal
-            gm.searchActive = true
-            barWidget.gitSnapshotWarning = "Snapshots paused: Commit signing failed because the private key is locked."
-            if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
-                fail(103, "Panel resized on GitModal open: " + kp.contentWidth + "x" + kp.contentHeight); return
-            }
-            if (gm.contentMargin !== 0) {
-                fail(104, "GitModal contentMargin inside PanelContent must be 0, got: " + gm.contentMargin); return
-            }
-            console.log("[PGSZ] uniformSize=" + root.baseW + "x" + root.baseH)
-            step2.start()
-        }
-    }
-
-    Timer {
-        id: step2
-        interval: 500
-        running: false
-        onTriggered: {
-            var pc = todoPanel.panelContent
             var gm = pc.gitModal
 
-            // Verify Rollback button stays strictly within GitModal vertical bounds even with search + warning banner open
-            var rb = findButtonByText(gm, "Rollback")
-            if (!rb) {
-                fail(120, "Rollback button not found inside GitModal"); return
-            }
-            var rbBottom = rb.mapToItem(gm, 0, rb.height).y
-            if (rbBottom > gm.height + 1) {
-                fail(121, "GitModal actionFooter clipped below modal bounds: rbBottom=" + rbBottom + " gm.height=" + gm.height); return
-            }
-            console.log("[PGSZ] footerFits=1")
+            if (root.step === 0) {
+                if ((!barWidget._storeLoaded || !barWidget._archiveLoaded) && root.waitedMs < 4000) return
+                todoPanel.open()
+                root.baseW = kp.contentWidth
+                root.baseH = kp.contentHeight
 
-            if (!gm.snapshots || gm.snapshots.length < 3) {
-                fail(122, "Expected 3 loaded git snapshots, got: " + (gm.snapshots ? gm.snapshots.length : 0)); return
-            }
+                if (root.baseW <= 0 || root.baseH <= 0) {
+                    fail(101, "Invalid panel dimensions: " + root.baseW + "x" + root.baseH); return
+                }
 
-            // 3. Rapid-scroll inspectSnapshot race test via real j, j motions (hash3 -> hash2 -> hash1)
-            gm.closeSearch()
-            barWidget.gitSnapshotWarning = ""
-            gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false })
-            gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false })
-            if (gm.selectedIndex !== 2) {
-                fail(123, "Expected selectedIndex=2 after rapid j,j, got " + gm.selectedIndex); return
-            }
-            step3.start()
-        }
-    }
+                // 1. Switching to an empty profile must NOT resize the panel
+                pc.currentFilter = "emptyprof"
+                if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
+                    fail(102, "Panel resized on empty profile tab: " + kp.contentWidth + "x" + kp.contentHeight + " vs " + root.baseW + "x" + root.baseH); return
+                }
 
-    Timer {
-        id: step3
-        interval: 900
-        running: false
-        onTriggered: {
-            var pc = todoPanel.panelContent
-            var kp = todoPanel.keyboardPanel
-            var gm = pc.gitModal
-
-            if (barWidget.isInspectingSnapshot) {
-                fail(105, "inspectSnapshot still busy after 900ms"); return
-            }
-            if (barWidget.inspectingHash !== root.hash1) {
-                fail(106, "Expected final inspectingHash=" + root.hash1 + ", got " + barWidget.inspectingHash); return
-            }
-            var ids = (barWidget.inspectedSnapshotTasks || []).map(function(t) { return t.id }).sort(function(a, b) { return a - b })
-            if (ids.join(",") !== "10,20") {
-                fail(107, "Rapid inspectSnapshot returned wrong commit tasks: " + ids.join(",")); return
-            }
-            console.log("[PGSZ] raceInspect=1")
-
-            // 4. Close GitModal, verify ArchiveModal uniform size, binding survival & two-stage Escape
-            gm.close()
-            if (pc.showGitModal || gm.isOpen) {
-                fail(108, "GitModal failed to close cleanly"); return
+                // 2. Opening GitModal + Search + Warning banner must NOT resize panel
+                pc.showGitModal = true
+                gm.searchActive = true
+                barWidget.gitSnapshotWarning = "Snapshots paused: Commit signing failed because the private key is locked."
+                if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
+                    fail(103, "Panel resized on GitModal open: " + kp.contentWidth + "x" + kp.contentHeight); return
+                }
+                if (gm.contentMargin !== 0) {
+                    fail(104, "GitModal contentMargin inside PanelContent must be 0, got: " + gm.contentMargin); return
+                }
+                console.log("[PGSZ] uniformSize=" + root.baseW + "x" + root.baseH)
+                root.step = 1
+                root.waitedMs = 0
+                return
             }
 
-            pc.openArchiveModal()
-            var am = pc.archiveModal
-            if (!am.isOpen || am.contentMargin !== 0) {
-                fail(109, "ArchiveModal failed to open with contentMargin=0"); return
-            }
-            if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
-                fail(110, "Panel resized on ArchiveModal open"); return
-            }
-            am.activateSearch()
-            am.searchQuery = "Archived"
-            // Escape #1 with searchActive closes search, keeps modal open
-            am.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false })
-            if (am.searchActive || !am.isOpen) {
-                fail(111, "ArchiveModal first Escape should close search while keeping modal open"); return
-            }
-            // Escape #2 closes ArchiveModal
-            am.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false })
-            if (am.isOpen || pc.showArchiveModal) {
-                fail(112, "ArchiveModal second Escape should close modal"); return
-            }
-            // Re-open via declarative property binding to confirm binding was never broken
-            pc.showArchiveModal = true
-            if (!am.isOpen) {
-                fail(113, "ArchiveModal isOpen binding broke after open/close cycle"); return
-            }
-            pc.showArchiveModal = false
-            console.log("[PGSZ] archiveCycle=1")
+            if (root.step === 1) {
+                var rb = findButtonByText(gm, "Rollback")
+                if ((!rb || gm.height <= 0 || !gm.snapshots || gm.snapshots.length < 3) && root.waitedMs < 4000) return
 
-            // 5. HelpModal keeps exact same uniform panel dimensions
-            pc.showKeyHelp = true
-            if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
-                fail(114, "Panel resized on HelpModal open"); return
-            }
-            pc.showKeyHelp = false
+                // Verify Rollback button stays strictly within GitModal vertical bounds even with search + warning banner open
+                if (!rb) {
+                    fail(120, "Rollback button not found inside GitModal"); return
+                }
+                var rbBottom = rb.mapToItem(gm, 0, rb.height).y
+                if (rbBottom > gm.height + 1) {
+                    fail(121, "GitModal actionFooter clipped below modal bounds: rbBottom=" + rbBottom + " gm.height=" + gm.height); return
+                }
+                console.log("[PGSZ] footerFits=1")
 
-            // 6. Test rollbackProc on legacy commit 1 (no todos-archive.json in that commit)
-            barWidget.rollbackToCommit(root.hash1)
-            step4.start()
-        }
-    }
+                if (!gm.snapshots || gm.snapshots.length < 3) {
+                    fail(122, "Expected 3 loaded git snapshots, got: " + (gm.snapshots ? gm.snapshots.length : 0)); return
+                }
 
-    Timer {
-        id: step4
-        interval: 900
-        running: false
-        onTriggered: {
-            if (!root.rollbackSawSuccess || root.rollbackHashSeen !== root.hash1) {
-                fail(115, "rollbackProc failed on commit without todos-archive.json: success=" + root.rollbackSawSuccess + " hash=" + root.rollbackHashSeen); return
+                // 3. Rapid-scroll inspectSnapshot race test via real j, j motions (hash3 -> hash2 -> hash1)
+                gm.closeSearch()
+                barWidget.gitSnapshotWarning = ""
+                gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false })
+                gm.handleKey({ key: Qt.Key_J, text: "j", modifiers: 0, accepted: false })
+                if (gm.selectedIndex !== 2) {
+                    fail(123, "Expected selectedIndex=2 after rapid j,j, got " + gm.selectedIndex); return
+                }
+                root.step = 2
+                root.waitedMs = 0
+                return
             }
-            console.log("[PGSZ] rollbackOk=1")
-            console.log("[PGSZ] done=1")
-            Qt.exit(0)
+
+            if (root.step === 2) {
+                var inspectDone = !barWidget.isInspectingSnapshot && barWidget.inspectingHash === root.hash1 && barWidget.inspectedSnapshotTasks && barWidget.inspectedSnapshotTasks.length > 0
+                if (!inspectDone && root.waitedMs < 4000) return
+
+                if (barWidget.isInspectingSnapshot) {
+                    fail(105, "inspectSnapshot still busy after 4000ms"); return
+                }
+                if (barWidget.inspectingHash !== root.hash1) {
+                    fail(106, "Expected final inspectingHash=" + root.hash1 + ", got " + barWidget.inspectingHash); return
+                }
+                var ids = (barWidget.inspectedSnapshotTasks || []).map(function(t) { return t.id }).sort(function(a, b) { return a - b })
+                if (ids.join(",") !== "10,20") {
+                    fail(107, "Rapid inspectSnapshot returned wrong commit tasks: " + ids.join(",")); return
+                }
+                console.log("[PGSZ] raceInspect=1")
+
+                // 4. Close GitModal, verify ArchiveModal uniform size, binding survival & two-stage Escape
+                gm.close()
+                if (pc.showGitModal || gm.isOpen) {
+                    fail(108, "GitModal failed to close cleanly"); return
+                }
+
+                pc.openArchiveModal()
+                var am = pc.archiveModal
+                if (!am.isOpen || am.contentMargin !== 0) {
+                    fail(109, "ArchiveModal failed to open with contentMargin=0"); return
+                }
+                if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
+                    fail(110, "Panel resized on ArchiveModal open"); return
+                }
+                am.activateSearch()
+                am.searchQuery = "Archived"
+                // Escape #1 with searchActive closes search, keeps modal open
+                am.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false })
+                if (am.searchActive || !am.isOpen) {
+                    fail(111, "ArchiveModal first Escape should close search while keeping modal open"); return
+                }
+                // Escape #2 closes ArchiveModal
+                am.handleKey({ key: Qt.Key_Escape, text: "", modifiers: 0, accepted: false })
+                if (am.isOpen || pc.showArchiveModal) {
+                    fail(112, "ArchiveModal second Escape should close modal"); return
+                }
+                // Re-open via declarative property binding to confirm binding was never broken
+                pc.showArchiveModal = true
+                if (!am.isOpen) {
+                    fail(113, "ArchiveModal isOpen binding broke after open/close cycle"); return
+                }
+                pc.showArchiveModal = false
+                console.log("[PGSZ] archiveCycle=1")
+
+                // 5. HelpModal keeps exact same uniform panel dimensions
+                pc.showKeyHelp = true
+                if (kp.contentWidth !== root.baseW || kp.contentHeight !== root.baseH) {
+                    fail(114, "Panel resized on HelpModal open"); return
+                }
+                pc.showKeyHelp = false
+
+                // 6. Test rollbackProc on legacy commit 1 (no todos-archive.json in that commit)
+                barWidget.rollbackToCommit(root.hash1)
+                root.step = 3
+                root.waitedMs = 0
+                return
+            }
+
+            if (root.step === 3) {
+                if (!root.rollbackCompleted && root.waitedMs < 4000) return
+                stop()
+                if (!root.rollbackSawSuccess || root.rollbackHashSeen !== root.hash1) {
+                    fail(115, "rollbackProc failed on commit without todos-archive.json: success=" + root.rollbackSawSuccess + " hash=" + root.rollbackHashSeen); return
+                }
+                console.log("[PGSZ] rollbackOk=1")
+                console.log("[PGSZ] done=1")
+                Qt.exit(0)
+            }
         }
     }
 }
 `;
-    fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
 
-    const qsResult = spawnSync(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      encoding: "utf8",
-      timeout: 25000,
-      env: buildQuickshellEnv({ HOME: tmpDir, ARDOISE_DATA_DIR: dataDir })
-    });
-    const output = (qsResult.stdout || "") + "\n" + (qsResult.stderr || "");
+      const { qsResult, output } = await runWindowedHarness(env, sandbox, harnessQml, 25000);
 
-    assert.equal(qsResult.status, 0, "Panel/Git/Archive sizing harness exited non-zero (" + qsResult.status + "):\n" + output);
-    assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
-    assert.ok(/\[PGSZ\] uniformSize=\d+x\d+/.test(output), "uniform size check failed:\n" + output);
-    assert.ok(/\[PGSZ\] footerFits=1/.test(output), "GitModal footer bounds check failed:\n" + output);
-    assert.ok(/\[PGSZ\] raceInspect=1/.test(output), "rapid inspectSnapshot race check failed:\n" + output);
-    assert.ok(/\[PGSZ\] archiveCycle=1/.test(output), "ArchiveModal lifecycle & binding check failed:\n" + output);
-    assert.ok(/\[PGSZ\] rollbackOk=1/.test(output), "rollbackProc legacy-commit check failed:\n" + output);
-    assert.ok(/\[PGSZ\] done=1/.test(output), "harness did not complete:\n" + output);
+      assert.equal(qsResult.status, 0, "Panel/Git/Archive sizing harness exited non-zero (" + qsResult.status + "):\n" + output);
+      assert.ok(!/Binding loop detected|ReferenceError|is not a type|TypeError|Cannot read property/i.test(output), "harness reported QML errors:\n" + output);
+      assert.ok(/\[PGSZ\] uniformSize=\d+x\d+/.test(output), "uniform size check failed:\n" + output);
+      assert.ok(/\[PGSZ\] footerFits=1/.test(output), "GitModal footer bounds check failed:\n" + output);
+      assert.ok(/\[PGSZ\] raceInspect=1/.test(output), "rapid inspectSnapshot race check failed:\n" + output);
+      assert.ok(/\[PGSZ\] archiveCycle=1/.test(output), "ArchiveModal lifecycle & binding check failed:\n" + output);
+      assert.ok(/\[PGSZ\] rollbackOk=1/.test(output), "rollbackProc legacy-commit check failed:\n" + output);
+      assert.ok(/\[PGSZ\] done=1/.test(output), "harness did not complete:\n" + output);
 
-    // Verify rollback actually wrote commit 1's tasks to disk and created the restore commit
-    const restoredDisk = JSON.parse(fs.readFileSync(path.join(dataDir, "todos.json"), "utf8"));
-    assert.deepEqual(
-      restoredDisk.todos.map((t: any) => t.id).sort((a: number, b: number) => a - b),
-      [10, 20],
-      "rollbackProc must restore todos.json on disk to commit 1's tasks"
-    );
-    const latestCommitMsg = spawnSync("git", ["-C", dataDir, "log", "-n", "1", "--pretty=%s"], { encoding: "utf8" }).stdout.trim();
-    assert.ok(
-      latestCommitMsg.includes("Restored snapshot " + hash1.slice(0, 7)),
-      "rollbackProc must create a restore commit, got: " + latestCommitMsg
-    );
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
+      // Verify rollback actually wrote commit 1's tasks to disk and created the restore commit
+      const restoredDisk = JSON.parse(fs.readFileSync(path.join(sandbox.dataDir, "todos.json"), "utf8"));
+      assert.deepEqual(
+        restoredDisk.todos.map((t: any) => t.id).sort((a: number, b: number) => a - b),
+        [10, 20],
+        "rollbackProc must restore todos.json on disk to commit 1's tasks"
+      );
+      const latestCommitMsg = (await spawnAsync("git", ["-C", sandbox.dataDir, "log", "-n", "1", "--pretty=%s"])).stdout.trim();
+      assert.ok(
+        latestCommitMsg.includes("Restored snapshot " + hash1.slice(0, 7)),
+        "rollbackProc must create a restore commit, got: " + latestCommitMsg
+      );
+    } finally {
+      env.waylandSession.cleanup();
+      fs.rmSync(sandbox.tmpDir, { recursive: true, force: true });
+    }
+  });
 });
-
