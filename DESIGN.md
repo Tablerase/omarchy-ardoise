@@ -828,9 +828,10 @@ directory with the `ARDOISE_DATA_DIR` environment variable).
 | `todos[].done` | `boolean` | Completion state. |
 | `todos[].createdAt` | `number` | Creation epoch ms. |
 | `todos[].updatedAt` | `number?` | Last-updated epoch ms. Drives skew resolution in `mergeStores`. |
-| `todos[].dueDate` | `string\|null` | Optional due date. |
-| `todos[].reminder` | `string\|null` | Scheduled reminder (ISO 8601). |
-| `todos[].notified` | `boolean?` | Whether the desktop notification has fired. |
+| `todos[].dueDate` | `string\|null` | Optional due date (ISO 8601). |
+| `todos[].reminders` | `Array<{ id: string, time: string, notified?: boolean, label?: string }>` | Scheduled multi-reminder list (backfilled automatically from legacy `reminder` on load). |
+| `todos[].reminder` | `string\|null` | Primary active reminder mirror (ISO 8601) for backward compatibility. |
+| `todos[].notified` | `boolean?` | Whether all scheduled desktop notifications have fired. |
 
 #### Versioning & forward compatibility
 
@@ -842,11 +843,12 @@ var resolvedVersion = Math.max(CURRENT_SCHEMA_VERSION, rawVersion)
 
 A file written by a **newer** Ardoise keeps its higher `version` and passes
 through untouched, so a newer build's data survives an older install. Merges
-take `Math.max(local.version, remote.version, CURRENT_SCHEMA_VERSION)`, and
-per-task conflicts resolve on the newer `updatedAt` (falling back to
-`createdAt`), so a merge is safe even when the two sides ran different
-versions. This is deliberate: a task list must not be silently truncated
-because a rollback happened.
+take `Math.max(local.version, remote.version, CURRENT_SCHEMA_VERSION)`,
+preserve higher `lastSeenVersion`, `tutorialSeeded`, and unknown root
+properties across mixed-version syncs, and resolve per-task conflicts on the
+newer `updatedAt` (falling back to `createdAt`), so a merge is safe even when
+the two sides ran different versions. This is deliberate: a task list must not
+be silently truncated because a rollback happened.
 
 #### Storage permissions & data privacy
 All task data and archives are kept strictly local to the user session at

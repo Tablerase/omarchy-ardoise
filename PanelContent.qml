@@ -3254,7 +3254,7 @@ Item {
                             var prefix = itemRow.dueDateState.isOverdue ? "Overdue deadline: " : (itemRow.dueDateState.isDueToday ? "Due today: " : "Deadline: ")
                             return prefix + (isNaN(d.getTime()) ? itemRow.modelData.dueDate : d.toLocaleString()) + "\nClick to configure due date"
                           }
-                          maximumWidth: Style.space(120)
+                          maximumWidth: Style.space(185)
                           fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
                           onClicked: {
                             root.savePendingNotes()
@@ -3283,7 +3283,7 @@ Item {
                           isDone: itemRow.isDone
                           warningColor: root.warningColor
                           tooltipText: TodoStore.formatReminderTooltip(itemRow.modelData)
-                          maximumWidth: Style.space(122)
+                          maximumWidth: Style.space(185)
                           fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
                           onClicked: {
                             root.savePendingNotes()
