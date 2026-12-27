@@ -22,10 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [1.3.0] - 2026-12-28
 
-> **Workflow, Recovery & Polish Release: Due Dates & Multiple Reminders, Lossless Soft-Delete Trash, Workspace Profile MRU, Instant Tab Switching, External-Write Auto-Snapshots, Uniform Modals, and Empty-Tab Companion.**
->
-> This release separates task deadlines (`dueDate`) from multiple scheduled alerts (`reminders[]`), protects deletions with a lossless Trash tab and Git-history recovery, adds context-aware workspace profile memory (including Herdr and Neovim), speeds up panel tab switching with delegate pooling, fixes QuickAdd/external-edit snapshot syncing, stabilizes modal dimensions, and adds subtle focus-scrolling titles plus an empty-tab companion animation.
->
+**Workflow, Recovery & Polish Release: Due Dates & Multiple Reminders, Lossless Soft-Delete Trash, Workspace Profile MRU, Instant Tab Switching, External-Write Auto-Snapshots, Uniform Modals, and Empty-Tab Companion.**
+
+This release separates task deadlines (`dueDate`) from multiple scheduled alerts (`reminders[]`), protects deletions with a lossless Trash tab and Git-history recovery, adds context-aware workspace profile memory (including Herdr and Neovim), speeds up panel tab switching with delegate pooling, fixes QuickAdd/external-edit snapshot syncing, stabilizes modal dimensions, and adds subtle focus-scrolling titles plus an empty-tab companion animation.
+
+> [!NOTE]
 > **Upgrade & Migration:** 100% automatic and zero-touch from `v1.2.0`. Schema `version` stays `1` for safe mixed-version multi-device sync and rollback. Existing `reminder` values backfill into `reminders[]`, `contextProfiles` seeds automatically from existing tasks, missing `deleted[]` in `todos-archive.json` defaults to `[]`, existing `~/.config/omarchy/tablerase.ardoise/bindings.lua` configs remain fully compatible, and any previously uncommitted QuickAdd tasks are automatically snapshotted on startup.
 
 ### Added
