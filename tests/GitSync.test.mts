@@ -16,6 +16,7 @@ const {
   extractPendingCount,
   parseGitLog,
   buildCommitMessage,
+  describeStoreChange,
   formatRelativeTime,
   isValidRemoteUrl,
   filterSnapshots,
@@ -318,9 +319,20 @@ async function gitAsync(args: string[], cwd?: string) {
   return spawnAsync("git", args, { cwd, timeout: 15000 });
 }
 
-async function runSyncShellProcess(dataDir: string): Promise<{ stdout: string; status: number }> {
+async function runSyncShellProcess(
+  dataDir: string,
+  commitMessage = "[omarchy] Update tasks"
+): Promise<{ stdout: string; status: number }> {
   const syncScript = `
-cd "${dataDir}" && \\
+cd "$1" && \\
+git add todos.json todos-archive.json 2>/dev/null || true; \\
+if ! git diff --cached --quiet 2>/dev/null; then \\
+  COMMIT_OUT=$(printf '%s\\n' "$2" | git commit -F - 2>&1); \\
+  if [ $? -ne 0 ]; then \\
+    echo "$COMMIT_OUT"; \\
+    exit 5; \\
+  fi; \\
+fi; \\
 if git remote get-url origin >/dev/null 2>&1; then \\
   FETCH_OUT=$(git fetch origin main 2>&1); \\
   FETCH_CODE=$?; \\
@@ -358,7 +370,7 @@ else \\
   echo "NO_REMOTE"; \\
 fi
 `;
-  const res = await spawnAsync("bash", ["-c", syncScript], { timeout: 15000 });
+  const res = await spawnAsync("bash", ["-c", syncScript, "_", dataDir, commitMessage], { timeout: 15000 });
   return { stdout: (res.stdout || "").trim(), status: res.status ?? -1 };
 }
 
@@ -981,6 +993,238 @@ test("computeSnapshotDiff: detects dueDate and reminders[] modifications with ac
   assert.equal(remEntry.diffStatus, "modified");
   assert.equal(remEntry.diffDetail, "reminder");
   assert.equal(sameEntry.diffStatus, "unchanged");
+});
+
+test("describeStoreChange: infers privacy-safe semantic action names for external writes and returns null on no-op", () => {
+  const base = {
+    version: 1,
+    activeProfile: "personal",
+    profiles: ["personal", "work", "ardoise"],
+    profileIcons: {},
+    lastSeenVersion: "1.2.0",
+    todos: [
+      {
+        id: 1,
+        title: "Secret existing title",
+        description: "Private notes",
+        profile: "ardoise",
+        done: false,
+        tags: [],
+        dueDate: null,
+        reminders: [{ id: "r1", time: "2026-12-28T09:00:00.000Z", notified: false }],
+        reminder: "2026-12-28T09:00:00.000Z",
+        notified: false,
+        location: null,
+        repo: null,
+        subtasks: []
+      }
+    ]
+  };
+
+  // No-op: identical store returns null
+  assert.equal(describeStoreChange(base, JSON.parse(JSON.stringify(base))), null);
+
+  // Single task added (e.g. via QuickAdd) — must never leak title or description
+  const addedOne = JSON.parse(JSON.stringify(base));
+  addedOne.todos.push({
+    id: 2,
+    title: "Super secret password reset",
+    description: "Confidential details",
+    profile: "ardoise",
+    done: false,
+    tags: [],
+    dueDate: null,
+    reminders: [],
+    reminder: null,
+    notified: false,
+    location: { repo: "Tablerase/omarchy-ardoise" },
+    repo: "Tablerase/omarchy-ardoise",
+    subtasks: []
+  });
+  const addMsg = describeStoreChange(base, addedOne);
+  assert.equal(addMsg, "Add #ardoise task");
+  assert.ok(!addMsg!.includes("password") && !addMsg!.includes("Confidential"));
+
+  // Multiple tasks added
+  const addedTwo = JSON.parse(JSON.stringify(addedOne));
+  addedTwo.todos.push({ id: 3, title: "Another task", profile: "work", done: false });
+  assert.equal(describeStoreChange(base, addedTwo), "Add 2 tasks");
+
+  // Single task completed / reopened / deleted / updated
+  const completed = JSON.parse(JSON.stringify(base));
+  completed.todos[0].done = true;
+  assert.equal(describeStoreChange(base, completed), "Complete #ardoise task");
+  assert.equal(describeStoreChange(completed, base), "Reopen #ardoise task");
+
+  const deleted = JSON.parse(JSON.stringify(base));
+  deleted.todos = [];
+  assert.equal(describeStoreChange(base, deleted), "Delete #ardoise task");
+
+  const edited = JSON.parse(JSON.stringify(base));
+  edited.todos[0].title = "Edited confidential title";
+  const editMsg = describeStoreChange(base, edited);
+  assert.equal(editMsg, "Update #ardoise task");
+  assert.ok(!editMsg!.includes("confidential"));
+
+  // Mixed edits (add + complete)
+  const mixed = JSON.parse(JSON.stringify(addedOne));
+  mixed.todos[0].done = true;
+  assert.equal(describeStoreChange(base, mixed), "Update tasks");
+
+  // Service.qml marking reminder notified only
+  const notified = JSON.parse(JSON.stringify(base));
+  notified.todos[0].notified = true;
+  notified.todos[0].reminders[0].notified = true;
+  assert.equal(describeStoreChange(base, notified), "Mark reminder notified");
+
+  // Profile icon set / reset (e.g. QuickAdd updateProfileIcon)
+  const iconSet = JSON.parse(JSON.stringify(base));
+  iconSet.profileIcons = { ardoise: "󰄲" };
+  assert.equal(describeStoreChange(base, iconSet), "Set icon for #ardoise");
+  assert.equal(describeStoreChange(iconSet, base), "Reset icon for #ardoise");
+
+  // Profile add / remove / active switch / release seen
+  const profAdded = JSON.parse(JSON.stringify(base));
+  profAdded.profiles.push("mobile");
+  assert.equal(describeStoreChange(base, profAdded), "Add profile: mobile");
+  assert.equal(describeStoreChange(profAdded, base), "Remove profile: mobile");
+
+  const switched = JSON.parse(JSON.stringify(base));
+  switched.activeProfile = "ardoise";
+  assert.equal(describeStoreChange(base, switched), "Switch profile: ardoise");
+
+  const seenRel = JSON.parse(JSON.stringify(base));
+  seenRel.lastSeenVersion = "1.3.0";
+  assert.equal(describeStoreChange(base, seenRel), "Acknowledge release highlights");
+});
+
+test("sync safety: uncommitted QuickAdd task in working tree is auto-committed and pushed instead of falsely reporting up to date", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-dirty-sync-"));
+  const localDir = path.join(tmpRoot, "local");
+  const remoteDir = path.join(tmpRoot, "remote.git");
+
+  try {
+    fs.mkdirSync(localDir, { recursive: true });
+    await gitAsync(["init", "--bare", "-b", "main", remoteDir]);
+    await gitAsync(["init", "-b", "main", localDir]);
+    await gitAsync(["-C", localDir, "config", "user.name", "TestUser"]);
+    await gitAsync(["-C", localDir, "config", "user.email", "test@example.com"]);
+    await gitAsync(["-C", localDir, "config", "commit.gpgsign", "false"]);
+
+    // 4 committed tasks initially synced with remote
+    const store4 = {
+      version: 1,
+      activeProfile: "ardoise",
+      profiles: ["personal", "ardoise"],
+      todos: [
+        { id: 1, title: "Task 1", done: false, profile: "ardoise", createdAt: 1001 },
+        { id: 2, title: "Task 2", done: false, profile: "ardoise", createdAt: 1002 },
+        { id: 3, title: "Task 3", done: false, profile: "ardoise", createdAt: 1003 },
+        { id: 4, title: "Task 4", done: false, profile: "ardoise", createdAt: 1004 }
+      ]
+    };
+    fs.writeFileSync(path.join(localDir, "todos.json"), JSON.stringify(store4, null, 2) + "\n", "utf8");
+    fs.writeFileSync(path.join(localDir, "todos-archive.json"), JSON.stringify({ version: 1, archived: [], deleted: [] }) + "\n", "utf8");
+    await gitAsync(["-C", localDir, "add", "-A"]);
+    await gitAsync(["-C", localDir, "commit", "-m", "[omarchy] Initial 4 tasks (4 pending)"]);
+    await gitAsync(["-C", localDir, "remote", "add", "origin", remoteDir]);
+
+    assert.equal((await runSyncShellProcess(localDir)).stdout, "INITIALIZED_AND_PUSHED");
+
+    // Simulate a 5th task written directly to todos.json without committing (QuickAdd / external edit)
+    const store5 = TodoStore.addTodo(store4, "Git panel -> sync panel", "", "ardoise");
+    fs.writeFileSync(path.join(localDir, "todos.json"), JSON.stringify(store5, null, 2) + "\n", "utf8");
+
+    // Verify dirty before sync
+    const dirtyBefore = await gitAsync(["-C", localDir, "status", "--porcelain"]);
+    assert.ok(dirtyBefore.stdout.includes("todos.json"), "Working tree should be dirty before sync");
+
+    // Sync must commit the 5th task AND push it to remote!
+    const syncRes = await runSyncShellProcess(
+      localDir,
+      buildCommitMessage("omarchy", "Add #ardoise task", 5)
+    );
+    assert.equal(syncRes.status, 0, `Dirty sync must succeed: ${syncRes.stdout}`);
+    assert.equal(syncRes.stdout, "UP_TO_DATE");
+
+    // Working tree must now be clean
+    const statusAfter = await gitAsync(["-C", localDir, "status", "--porcelain"]);
+    assert.equal(statusAfter.stdout.trim(), "", "Working tree must be clean after sync");
+
+    // Remote must contain all 5 tasks
+    const remoteShow = await gitAsync(["--git-dir", remoteDir, "show", "main:todos.json"]);
+    assert.equal(remoteShow.status, 0);
+    const remoteStore = JSON.parse(remoteShow.stdout);
+    assert.equal(remoteStore.todos.length, 5, "Remote must receive the uncommitted 5th task");
+    assert.ok(remoteStore.todos.some((t: any) => t.title === "Git panel -> sync panel"));
+
+    const latestMsg = (await gitAsync(["-C", localDir, "log", "-n", "1", "--pretty=%s"])).stdout.trim();
+    assert.equal(latestMsg, "[omarchy] Add #ardoise task (5 pending)");
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("rollback safety: uncommitted working-tree edits are snapshotted before checking out an older commit", async () => {
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "ardoise-dirty-rollback-"));
+  try {
+    await gitAsync(["init", "-b", "main", tmpRoot]);
+    await gitAsync(["-C", tmpRoot, "config", "user.name", "TestUser"]);
+    await gitAsync(["-C", tmpRoot, "config", "user.email", "test@example.com"]);
+    await gitAsync(["-C", tmpRoot, "config", "commit.gpgsign", "false"]);
+
+    const store1 = {
+      version: 1,
+      activeProfile: "personal",
+      profiles: ["personal"],
+      todos: [{ id: 1, title: "Old task", done: false, profile: "personal", createdAt: 1000 }]
+    };
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store1, null, 2) + "\n", "utf8");
+    fs.writeFileSync(path.join(tmpRoot, "todos-archive.json"), JSON.stringify({ version: 1, archived: [], deleted: [] }) + "\n", "utf8");
+    await gitAsync(["-C", tmpRoot, "add", "-A"]);
+    await gitAsync(["-C", tmpRoot, "commit", "-m", "[omarchy] Initial (1 pending)"]);
+    const hash1 = (await gitAsync(["-C", tmpRoot, "rev-parse", "HEAD"])).stdout.trim();
+
+    // Write an uncommitted 2nd task to todos.json
+    const store2 = TodoStore.addTodo(store1, "Uncommitted QuickAdd task", "", "personal");
+    fs.writeFileSync(path.join(tmpRoot, "todos.json"), JSON.stringify(store2, null, 2) + "\n", "utf8");
+
+    const rollbackCmd =
+      'cd "$1" && ' +
+      'git add todos.json todos-archive.json 2>/dev/null || true; ' +
+      'if ! git diff --cached --quiet 2>/dev/null; then ' +
+      '  printf \'%s\\n\' "$4" | git commit -F - || exit 1; ' +
+      'fi && ' +
+      'git checkout "$2" -- todos.json && ' +
+      'if git cat-file -e "$2:todos-archive.json" 2>/dev/null; then ' +
+      '  git checkout "$2" -- todos-archive.json && git add todos.json todos-archive.json; ' +
+      'else ' +
+      '  git add todos.json; ' +
+      'fi && ' +
+      'if ! git diff --cached --quiet; then ' +
+      '  printf \'[%s] Restored snapshot %s\\n\' "$3" "${2:0:7}" | git commit -F -; ' +
+      'fi';
+    const res = await spawnAsync(
+      "bash",
+      ["-c", rollbackCmd, "_", tmpRoot, hash1, "omarchy", buildCommitMessage("omarchy", "Snapshot before rollback", 2)],
+      { timeout: 15000 }
+    );
+    assert.equal(res.status, 0, `Rollback failed: ${res.stderr}`);
+
+    // Current working tree is rolled back to hash1 (1 task)
+    const after = JSON.parse(fs.readFileSync(path.join(tmpRoot, "todos.json"), "utf8"));
+    assert.equal(after.todos.length, 1);
+    assert.equal(after.todos[0].title, "Old task");
+
+    // Previous commit (HEAD^) preserved the uncommitted 2nd task!
+    const prevCommitMsg = (await gitAsync(["-C", tmpRoot, "log", "-n", "1", "--skip=1", "--pretty=%s"])).stdout.trim();
+    assert.equal(prevCommitMsg, "[omarchy] Snapshot before rollback (2 pending)");
+    const prevTodos = JSON.parse((await gitAsync(["-C", tmpRoot, "show", "HEAD^:todos.json"])).stdout);
+    assert.equal(prevTodos.todos.length, 2);
+    assert.ok(prevTodos.todos.some((t: any) => t.title === "Uncommitted QuickAdd task"));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
 });
 
 

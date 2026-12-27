@@ -77,8 +77,20 @@ BarWidget {
   // disk (never the possibly-stale lastArchiveText), write the active store
   // before touching the archive, and confirm each write landed.
   property bool _storeLoaded: false
+  property bool _storeLoadedOk: false
   property bool _archiveLoaded: false
   property bool _archiveOpInFlight: false
+  property bool _gitRepoInitialized: false
+  property bool _startupSnapshotChecked: false
+  property bool _commitPending: false
+  property bool _pendingSyncAfterCommit: false
+  property bool _pendingSyncSilent: false
+  property var _pendingSyncTarget: null
+  property bool _gitLogPending: false
+  property double _suppressExternalCommitUntil: 0
+  property var _recentWrittenTodoJsons: []
+  readonly property bool _isCommitRunning: commitProcess.running
+  readonly property bool hasPendingCommit: autoCommitTimer.running || root._commitPending || commitProcess.running
   property var _readCb: null
   property var _writeCb: null
 
@@ -176,8 +188,8 @@ BarWidget {
           return
         }
         root.lastArchiveText = archiveJson
-        root.lastCommitAction = actionName || "Update archive"
-        commitProcess.running = true
+        root.primaryWidget().lastCommitAction = actionName || "Update archive"
+        root.flushPendingCommit(false)
         root._archiveOpInFlight = false
       })
     })
@@ -196,18 +208,65 @@ BarWidget {
     }
   }
 
+  function _recordSelfTodoWrite(json) {
+    var primary = root.primaryWidget()
+    var list = Array.isArray(primary._recentWrittenTodoJsons) ? primary._recentWrittenTodoJsons.slice() : []
+    list.push(json)
+    if (list.length > 5) list = list.slice(list.length - 5)
+    primary._recentWrittenTodoJsons = list
+  }
+
+  function _stopAutoCommitTimer() {
+    autoCommitTimer.stop()
+  }
+
+  function maybeFlushStartupSnapshot() {
+    if (!root.isPrimaryWidget()) return
+    if (root._startupSnapshotChecked) return
+    if (!root._gitRepoInitialized || !root._storeLoadedOk || !root._archiveLoaded) return
+    root._startupSnapshotChecked = true
+    if (!autoCommitTimer.running && !commitProcess.running) {
+      commitProcess.running = true
+    }
+  }
+
   function loadTodos(raw) {
     root.store = TodoStore.normalize(raw)
   }
 
   function triggerAutoCommit(actionName) {
+    var primary = root.primaryWidget()
+    if (primary !== root) {
+      primary.triggerAutoCommit(actionName)
+      return
+    }
     root.lastCommitAction = actionName || "Update tasks"
     autoCommitTimer.restart()
   }
 
+  function flushPendingCommit(refreshWhenNotReady) {
+    var primary = root.primaryWidget()
+    if (primary !== root) {
+      primary.flushPendingCommit(refreshWhenNotReady)
+      return
+    }
+    autoCommitTimer.stop()
+    if (!root._gitRepoInitialized) {
+      if (refreshWhenNotReady !== false) root.refreshGitHistory(true)
+      return
+    }
+    if (commitProcess.running) {
+      root._commitPending = true
+      return
+    }
+    commitProcess.running = true
+  }
+
   function saveStore(newStore, actionName) {
+    var json = JSON.stringify(newStore, null, 2) + "\n"
+    root._recordSelfTodoWrite(json)
     root.store = newStore
-    todoFile.setText(JSON.stringify(newStore, null, 2) + "\n")
+    todoFile.setText(json)
     root.triggerAutoCommit(actionName)
   }
 
@@ -280,6 +339,7 @@ BarWidget {
         }
         var storeJson = JSON.stringify(result.updatedStore, null, 2) + "\n"
         var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+        root._recordSelfTodoWrite(storeJson)
         root.writeFileAndConfirm(todoFile, storeJson, function(ok) {
           if (!ok) {
             root._archiveOpInFlight = false
@@ -342,6 +402,7 @@ BarWidget {
         }
         var storeJson = JSON.stringify(result.updatedStore, null, 2) + "\n"
         var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+        root._recordSelfTodoWrite(storeJson)
         root.writeFileAndConfirm(todoFile, storeJson, function(ok) {
           if (!ok) {
             root._archiveOpInFlight = false
@@ -556,9 +617,11 @@ BarWidget {
       Quickshell.env("USER") || "user"
     ]
     onExited: {
+      root._gitRepoInitialized = true
       todoFile.reload()
       archiveFile.reload()
       root.refreshGitHistory()
+      root.maybeFlushStartupSnapshot()
     }
   }
 
@@ -569,7 +632,11 @@ BarWidget {
     interval: 3000
     repeat: false
     onTriggered: {
-      commitProcess.running = true
+      if (commitProcess.running) {
+        root._commitPending = true
+      } else {
+        commitProcess.running = true
+      }
     }
   }
 
@@ -596,7 +663,25 @@ BarWidget {
         root.lastCommitError = ""
         root.gitSnapshotWarning = ""
       }
-      root.refreshGitHistory()
+      if (root._commitPending) {
+        root._commitPending = false
+        commitProcess.running = true
+        return
+      }
+      var widgets = root.allWidgets()
+      for (var wi = 0; wi < widgets.length; wi++) {
+        if (widgets[wi] && typeof widgets[wi].refreshGitHistory === "function") {
+          widgets[wi].refreshGitHistory()
+        }
+      }
+      if (root._pendingSyncAfterCommit) {
+        var pendingSilent = root._pendingSyncSilent
+        var syncTarget = root._pendingSyncTarget || root
+        root._pendingSyncAfterCommit = false
+        root._pendingSyncSilent = false
+        root._pendingSyncTarget = null
+        syncTarget.syncWithRemote(pendingSilent)
+      }
     }
   }
 
@@ -628,6 +713,12 @@ BarWidget {
         root.gitSnapshots = parsed
         root.lastGitLog = JSON.stringify(parsed)
         root.gitLogHasMore = (parsed.length >= root.gitLogLimit)
+      }
+    }
+    onExited: {
+      if (root._gitLogPending) {
+        root._gitLogPending = false
+        gitLogProc.running = true
       }
     }
   }
@@ -884,6 +975,10 @@ BarWidget {
     command: [
       "bash", "-c",
       'cd "$1" && ' +
+      'git add todos.json todos-archive.json 2>/dev/null || true; ' +
+      'if ! git diff --cached --quiet 2>/dev/null; then ' +
+      '  printf \'%s\\n\' "$4" | git commit -F - || exit 1; ' +
+      'fi && ' +
       'git checkout "$2" -- todos.json && ' +
       'if git cat-file -e "$2:todos-archive.json" 2>/dev/null; then ' +
       '  git checkout "$2" -- todos-archive.json && git add todos.json todos-archive.json; ' +
@@ -896,7 +991,8 @@ BarWidget {
       "_",
       root.dataDirPath,
       root.rollingBackHash,
-      root.deviceName
+      root.deviceName,
+      GitSync.buildCommitMessage(root.deviceName, "Snapshot before rollback", root.pendingCount)
     ]
     stderr: StdioCollector {
       id: rollbackStderr
@@ -905,6 +1001,7 @@ BarWidget {
     onExited: function(code) {
       var h = root.rollingBackHash
       root.rollingBackHash = ""
+      root.primaryWidget()._suppressExternalCommitUntil = Date.now() + 1500
       todoFile.reload()
       archiveFile.reload()
       if (code === 0) {
@@ -925,6 +1022,14 @@ BarWidget {
     command: [
       "bash", "-c",
       'cd "$1" && ' +
+      'git add todos.json todos-archive.json 2>/dev/null || true; ' +
+      'if ! git diff --cached --quiet 2>/dev/null; then ' +
+      '  COMMIT_OUT=$(printf \'%s\\n\' "$3" | git commit -F - 2>&1); ' +
+      '  if [ $? -ne 0 ]; then ' +
+      '    echo "$COMMIT_OUT"; ' +
+      '    exit 5; ' +
+      '  fi; ' +
+      'fi; ' +
       'if git remote get-url origin >/dev/null 2>&1; then ' +
       '  if [ -x "$2" ] && ! "$2" "$1" origin 2>&1; then ' +
       '    echo "DESTINATION_NOT_PRIVATE"; ' +
@@ -967,9 +1072,11 @@ BarWidget {
       'fi',
       "_",
       root.dataDirPath,
-      root.checkRemotePrivacyPath
+      root.checkRemotePrivacyPath,
+      GitSync.buildCommitMessage(root.deviceName, root.lastCommitAction, root.pendingCount)
     ]
     stdout: StdioCollector {
+      id: syncStdout
       waitForEnd: true
       onStreamFinished: {
         var out = text.trim()
@@ -978,25 +1085,37 @@ BarWidget {
           root.gitSyncStatus = "error"
           root.gitSyncMessage = "Push blocked: Remote repository is public. Personal tasks must only be stored in private repositories."
         } else if (out.indexOf("NEEDS_MERGE") !== -1) {
+          root.gitSnapshotWarning = ""
           mergeRemoteChangesProc.running = true
         } else if (out.indexOf("INITIALIZED_AND_PUSHED") !== -1) {
+          root.gitSnapshotWarning = ""
           root.gitSyncStatus = "success"
           root.gitSyncMessage = "Initialized remote & pushed tasks"
           root.refreshGitHistory()
         } else if (out.indexOf("UP_TO_DATE") !== -1 || out.indexOf("Everything up-to-date") !== -1) {
+          root.gitSnapshotWarning = ""
           root.gitSyncStatus = "success"
           root.gitSyncMessage = "Up to date"
           root.refreshGitHistory()
         } else if (out.indexOf("NO_REMOTE") !== -1) {
+          root.gitSnapshotWarning = ""
           root.gitSyncStatus = "idle"
           root.gitSyncMessage = "No remote configured"
+          root.refreshGitHistory()
         }
       }
     }
     onExited: function(code) {
-      if (code !== 0) {
+      if (code === 5) {
+        var rawOut = root.lastSyncOutput || (syncStdout ? syncStdout.text.trim() : "")
+        var snapErr = GitSync.diagnoseSnapshotError(rawOut, code)
+        root.gitSnapshotWarning = snapErr
         root.gitSyncStatus = "error"
-        root.gitSyncMessage = GitSync.diagnoseGitSyncError(root.lastSyncOutput, code)
+        root.gitSyncMessage = snapErr || GitSync.diagnoseGitSyncError(rawOut, code)
+      } else if (code !== 0) {
+        var errOut = root.lastSyncOutput || (syncStdout ? syncStdout.text.trim() : "")
+        root.gitSyncStatus = "error"
+        root.gitSyncMessage = GitSync.diagnoseGitSyncError(errOut, code)
       }
     }
   }
@@ -1022,7 +1141,9 @@ BarWidget {
               var mergedStore = TodoStore.mergeStores(root.store, remoteTodos, mergedArch)
               mergedArch = TodoStore.reconcileArchive(mergedStore, mergedArch).updatedArchive
               root.store = mergedStore
-              todoFile.setText(JSON.stringify(mergedStore, null, 2) + "\n")
+              var mergedStoreJson = JSON.stringify(mergedStore, null, 2) + "\n"
+              root._recordSelfTodoWrite(mergedStoreJson)
+              todoFile.setText(mergedStoreJson)
               var json = JSON.stringify(mergedArch, null, 2) + "\n"
               root.lastArchiveText = json
               archiveFile.setText(json)
@@ -1051,7 +1172,11 @@ BarWidget {
     if (resetLimit !== false) {
       root.gitLogLimit = 30
     }
-    gitLogProc.running = true
+    if (gitLogProc.running) {
+      root._gitLogPending = true
+    } else {
+      gitLogProc.running = true
+    }
     gitRemoteProc.running = true
     root.scanGitDeletedHistory()
   }
@@ -1093,6 +1218,7 @@ BarWidget {
     var h = String(hashStr).trim()
     if (!/^[0-9a-fA-F]{4,40}$/.test(h)) return
     if (rollbackProc.running) return
+    root.primaryWidget()._stopAutoCommitTimer()
     root.rollingBackHash = h
     rollbackProc.running = true
   }
@@ -1201,9 +1327,22 @@ BarWidget {
   }
 
   function syncWithRemote(silent) {
+    var primary = root.primaryWidget()
+    primary._stopAutoCommitTimer()
     root.isBackgroundSync = Boolean(silent)
     root.gitSyncStatus = "syncing"
     root.gitSyncMessage = "Syncing..."
+    if (primary._isCommitRunning) {
+      primary._pendingSyncTarget = root
+      primary._pendingSyncAfterCommit = true
+      primary._pendingSyncSilent = Boolean(silent)
+      return
+    }
+    if (syncProcess.running) return
+    if (primary !== root && primary.lastCommitAction) {
+      root.lastCommitAction = primary.lastCommitAction
+    }
+    root.lastSyncOutput = ""
     syncProcess.running = true
   }
 
@@ -1264,9 +1403,30 @@ BarWidget {
     atomicWrites: true
     printErrors: false
     onLoaded: {
-      root.loadTodos(text())
+      var raw = text()
+      var wasLoadedOk = root._storeLoadedOk
+      var prevStore = wasLoadedOk ? root.store : null
+      root.loadTodos(raw)
       root._storeLoaded = true
+      root._storeLoadedOk = true
       root.maybeReconcileArchive()
+      if (wasLoadedOk && root._gitRepoInitialized && root.isPrimaryWidget()) {
+        var recent = Array.isArray(root._recentWrittenTodoJsons) ? root._recentWrittenTodoJsons : []
+        var matchedIdx = recent.indexOf(raw)
+        var isSelfWrite = (matchedIdx !== -1) || (Date.now() < root._suppressExternalCommitUntil)
+        if (matchedIdx !== -1) {
+          var nextRecent = recent.slice()
+          nextRecent.splice(matchedIdx, 1)
+          root._recentWrittenTodoJsons = nextRecent
+        }
+        if (!isSelfWrite) {
+          var externalAction = GitSync.describeStoreChange(prevStore, root.store)
+          if (externalAction) {
+            root.triggerAutoCommit(externalAction)
+          }
+        }
+      }
+      root.maybeFlushStartupSnapshot()
     }
     onLoadFailed: {
       root.loadTodos("{}")
@@ -1287,10 +1447,12 @@ BarWidget {
       root.lastArchiveText = text()
       root._archiveLoaded = true
       root.maybeReconcileArchive()
+      root.maybeFlushStartupSnapshot()
     }
     onLoadFailed: {
       root.lastArchiveText = "{\"version\":1,\"archived\":[],\"deleted\":[]}"
       root._archiveLoaded = true
+      root.maybeFlushStartupSnapshot()
     }
     onSaved: root._completeWrite(true)
     onSaveFailed: root._completeWrite(false)
@@ -1349,6 +1511,15 @@ BarWidget {
       ? root.bar.moduleWidgets(root.moduleName)
       : []
     return (items && items.length > 0) ? items : [root]
+  }
+
+  function primaryWidget() {
+    var widgets = root.allWidgets()
+    return (widgets && widgets.length > 0 && widgets[0]) ? widgets[0] : root
+  }
+
+  function isPrimaryWidget() {
+    return root.primaryWidget() === root
   }
 
   function findTargetWidget() {
