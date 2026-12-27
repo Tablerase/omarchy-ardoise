@@ -47,26 +47,77 @@ BarWidget {
   property string remoteUrl: ""
   property string gitSyncStatus: "idle" // "idle" | "syncing" | "success" | "error"
   property string gitSyncMessage: ""
+  property bool isBackgroundSync: false
   property string lastSyncOutput: ""
   property string gitSnapshotWarning: ""
   property string lastCommitError: ""
   property string recoveringHash: ""
+  property string rollingBackHash: ""
   property string inspectingHash: ""
+  property bool isInspectingSnapshot: false
+  property string _activeInspectHash: ""
+  property string _pendingInspectHash: ""
+  property var _pendingSnapshotTasks: []
+  property var _pendingParentTasks: []
+  property bool _snapExited: false
+  property bool _snapStreamDone: false
+  property int _snapExitCode: 0
+  property bool _parentExited: false
+  property bool _parentStreamDone: false
+  property int _parentExitCode: 0
   property var inspectedSnapshotTasks: []
   property var inspectedSnapshotDiff: null
   property string lastArchiveText: ""
+  property var gitDeletedTasks: []
+  property string gitRecoverFeedback: ""
+  signal gitRecoverCompleted(int count, string message, bool success)
+  signal gitRollbackCompleted(string hash, string message, bool success)
 
   // Durable archive-operation state. Restore/purge read both files fresh from
   // disk (never the possibly-stale lastArchiveText), write the active store
   // before touching the archive, and confirm each write landed.
   property bool _storeLoaded: false
+  property bool _storeLoadedOk: false
   property bool _archiveLoaded: false
   property bool _archiveOpInFlight: false
+  property bool _gitRepoInitialized: false
+  property bool _startupSnapshotChecked: false
+  property bool _commitPending: false
+  property bool _pendingSyncAfterCommit: false
+  property bool _pendingSyncSilent: false
+  property var _pendingSyncTarget: null
+  property bool _gitLogPending: false
+  property double _suppressExternalCommitUntil: 0
+  property var _recentWrittenTodoJsons: []
+  readonly property bool _isCommitRunning: commitProcess.running
+  readonly property bool hasPendingCommit: autoCommitTimer.running || root._commitPending || commitProcess.running
   property var _readCb: null
   property var _writeCb: null
 
   function getArchiveText() {
-    return root.lastArchiveText || archiveFile.text() || "{\"version\":1,\"archived\":[]}"
+    return root.lastArchiveText || archiveFile.text() || "{\"version\":1,\"archived\":[],\"deleted\":[]}"
+  }
+
+  function getAllDeletedTasks() {
+    var trash = TodoStore.getDeletedTasks(root.getArchiveText())
+    var gitOnly = Array.isArray(root.gitDeletedTasks) ? root.gitDeletedTasks : []
+    if (gitOnly.length === 0) return trash
+    var seen = Object.create(null)
+    var combined = []
+    for (var i = 0; i < trash.length; i++) {
+      if (trash[i] && trash[i].id !== undefined) {
+        seen[String(trash[i].id)] = true
+        combined.push(trash[i])
+      }
+    }
+    for (var j = 0; j < gitOnly.length; j++) {
+      var gt = gitOnly[j]
+      if (gt && gt.id !== undefined && !seen[String(gt.id)]) {
+        seen[String(gt.id)] = true
+        combined.push(gt)
+      }
+    }
+    return combined
   }
 
   // Reads a file from disk, bypassing FileView's cached text. Authoritative.
@@ -115,18 +166,30 @@ BarWidget {
     })
   }
 
+  function _deletedHasId(id, cb) {
+    root.readFile(root.archiveFilePath, function(raw) {
+      var arc = TodoStore.normalizeArchive(raw)
+      var list = Array.isArray(arc.deleted) ? arc.deleted : []
+      for (var i = 0; i < list.length; i++) {
+        if (String(list[i].id) === String(id)) { cb(true); return }
+      }
+      cb(false)
+    })
+  }
+
   // Writes the archive and confirms the id is gone, retrying a bounded number
   // of times to absorb any lost write.
-  function _writeArchiveUntilGone(id, archiveJson, actionName, attempts) {
+  function _writeArchiveUntilGone(id, archiveJson, actionName, attempts, checkDeleted) {
     root.writeFileAndConfirm(archiveFile, archiveJson, function(ok) {
-      root._archiveHasId(id, function(still) {
+      var checker = checkDeleted ? root._deletedHasId : root._archiveHasId
+      checker(id, function(still) {
         if (still && attempts > 0) {
-          root._writeArchiveUntilGone(id, archiveJson, actionName, attempts - 1)
+          root._writeArchiveUntilGone(id, archiveJson, actionName, attempts - 1, checkDeleted)
           return
         }
         root.lastArchiveText = archiveJson
-        root.lastCommitAction = actionName || "Update archive"
-        commitProcess.running = true
+        root.primaryWidget().lastCommitAction = actionName || "Update archive"
+        root.flushPendingCommit(false)
         root._archiveOpInFlight = false
       })
     })
@@ -145,18 +208,65 @@ BarWidget {
     }
   }
 
+  function _recordSelfTodoWrite(json) {
+    var primary = root.primaryWidget()
+    var list = Array.isArray(primary._recentWrittenTodoJsons) ? primary._recentWrittenTodoJsons.slice() : []
+    list.push(json)
+    if (list.length > 5) list = list.slice(list.length - 5)
+    primary._recentWrittenTodoJsons = list
+  }
+
+  function _stopAutoCommitTimer() {
+    autoCommitTimer.stop()
+  }
+
+  function maybeFlushStartupSnapshot() {
+    if (!root.isPrimaryWidget()) return
+    if (root._startupSnapshotChecked) return
+    if (!root._gitRepoInitialized || !root._storeLoadedOk || !root._archiveLoaded) return
+    root._startupSnapshotChecked = true
+    if (!autoCommitTimer.running && !commitProcess.running) {
+      commitProcess.running = true
+    }
+  }
+
   function loadTodos(raw) {
     root.store = TodoStore.normalize(raw)
   }
 
   function triggerAutoCommit(actionName) {
+    var primary = root.primaryWidget()
+    if (primary !== root) {
+      primary.triggerAutoCommit(actionName)
+      return
+    }
     root.lastCommitAction = actionName || "Update tasks"
     autoCommitTimer.restart()
   }
 
+  function flushPendingCommit(refreshWhenNotReady) {
+    var primary = root.primaryWidget()
+    if (primary !== root) {
+      primary.flushPendingCommit(refreshWhenNotReady)
+      return
+    }
+    autoCommitTimer.stop()
+    if (!root._gitRepoInitialized) {
+      if (refreshWhenNotReady !== false) root.refreshGitHistory(true)
+      return
+    }
+    if (commitProcess.running) {
+      root._commitPending = true
+      return
+    }
+    commitProcess.running = true
+  }
+
   function saveStore(newStore, actionName) {
+    var json = JSON.stringify(newStore, null, 2) + "\n"
+    root._recordSelfTodoWrite(json)
     root.store = newStore
-    todoFile.setText(JSON.stringify(newStore, null, 2) + "\n")
+    todoFile.setText(json)
     root.triggerAutoCommit(actionName)
   }
 
@@ -175,7 +285,15 @@ BarWidget {
   function removeTodo(id) {
     var task = TodoStore.getTaskById(root.store, id)
     var prof = (task && task.profile && String(task.profile).trim()) ? "#" + String(task.profile).trim() + " " : ""
-    saveStore(TodoStore.removeTodo(root.store, id), "Delete " + prof + "task")
+    var result = TodoStore.softDeleteTodo(root.store, root.getArchiveText(), id)
+    if (!result.deleted) return
+    // Crash-safe order: persist the Trash copy to todos-archive.json BEFORE
+    // removing the task from todos.json. On crash between writes,
+    // reconcileArchive drops the duplicate on reload with zero data loss.
+    var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+    root.lastArchiveText = archiveJson
+    archiveFile.setText(archiveJson)
+    saveStore(result.updatedStore, "Delete " + prof + "task")
   }
 
   function updateTodo(id, fields) {
@@ -221,6 +339,7 @@ BarWidget {
         }
         var storeJson = JSON.stringify(result.updatedStore, null, 2) + "\n"
         var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+        root._recordSelfTodoWrite(storeJson)
         root.writeFileAndConfirm(todoFile, storeJson, function(ok) {
           if (!ok) {
             root._archiveOpInFlight = false
@@ -256,6 +375,69 @@ BarWidget {
       var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
       root.lastArchiveText = archiveJson
       root._writeArchiveUntilGone(id, archiveJson, "Delete archived task permanently", 3)
+    })
+    return true
+  }
+
+  // Moves one soft-deleted task from Trash back into the active store with the
+  // same crash-safe write verification as unarchiveTask (or falls back to
+  // gitDeletedTasks for pre-trash git history items).
+  function restoreDeletedTask(id) {
+    if (root._archiveOpInFlight) return false
+    root._archiveOpInFlight = true
+    root.readFile(root.todoFilePath, function(storeRaw) {
+      root.readFile(root.archiveFilePath, function(archiveRaw) {
+        var result = TodoStore.restoreDeleted(TodoStore.normalize(storeRaw), archiveRaw, id)
+        if (!result.restored) {
+          root._archiveOpInFlight = false
+          // Fallback: check historical git-deleted tasks cache
+          var gitList = Array.isArray(root.gitDeletedTasks) ? root.gitDeletedTasks : []
+          for (var gi = 0; gi < gitList.length; gi++) {
+            if (gitList[gi] && String(gitList[gi].id) === String(id)) {
+              root.recoverSingleTask(gitList[gi])
+              return
+            }
+          }
+          return
+        }
+        var storeJson = JSON.stringify(result.updatedStore, null, 2) + "\n"
+        var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+        root._recordSelfTodoWrite(storeJson)
+        root.writeFileAndConfirm(todoFile, storeJson, function(ok) {
+          if (!ok) {
+            root._archiveOpInFlight = false
+            return
+          }
+          root._storeHasId(id, function(present) {
+            if (!present) {
+              // The active write did not land: never remove the trash entry.
+              root._archiveOpInFlight = false
+              return
+            }
+            root.store = result.updatedStore
+            root.lastArchiveText = archiveJson
+            root._writeArchiveUntilGone(id, archiveJson, "Restore deleted task", 3, true)
+          })
+        })
+      })
+    })
+    return true
+  }
+
+  // Permanently removes one task from Trash (`deleted[]`). Irreversible except
+  // through git history.
+  function purgeDeletedTask(id) {
+    if (root._archiveOpInFlight) return false
+    root._archiveOpInFlight = true
+    root.readFile(root.archiveFilePath, function(archiveRaw) {
+      var result = TodoStore.purgeDeleted(archiveRaw, id)
+      if (!result.purged) {
+        root._archiveOpInFlight = false
+        return
+      }
+      var archiveJson = JSON.stringify(result.updatedArchive, null, 2) + "\n"
+      root.lastArchiveText = archiveJson
+      root._writeArchiveUntilGone(id, archiveJson, "Delete trashed task permanently", 3, true)
     })
     return true
   }
@@ -411,7 +593,7 @@ BarWidget {
       'mkdir -p "$1" && chmod 700 "$1" 2>/dev/null || true; ' +
       "if [ ! -f \"$2\" ]; then cat << 'EOF' > \"$2\"\n" + root.initialStoreJson + "\nEOF\nfi\n" +
       'chmod 600 "$2" 2>/dev/null || true; ' +
-      '[ -f "$3" ] || echo \'{"version":1,"archived":[]}\' > "$3"; ' +
+      '[ -f "$3" ] || echo \'{"version":1,"archived":[],"deleted":[]}\' > "$3"; ' +
       'chmod 600 "$3" 2>/dev/null || true; ' +
       'if [ ! -f "$4" ] && [ -f "$5" ]; then cp "$5" "$4" 2>/dev/null || true; fi; ' +
       'if [ ! -f "$1/.gitignore" ]; then printf \'bindings.lua\\n*.tmp\\n\' > "$1/.gitignore"; fi; ' +
@@ -435,9 +617,11 @@ BarWidget {
       Quickshell.env("USER") || "user"
     ]
     onExited: {
+      root._gitRepoInitialized = true
       todoFile.reload()
       archiveFile.reload()
       root.refreshGitHistory()
+      root.maybeFlushStartupSnapshot()
     }
   }
 
@@ -448,7 +632,11 @@ BarWidget {
     interval: 3000
     repeat: false
     onTriggered: {
-      commitProcess.running = true
+      if (commitProcess.running) {
+        root._commitPending = true
+      } else {
+        commitProcess.running = true
+      }
     }
   }
 
@@ -475,7 +663,25 @@ BarWidget {
         root.lastCommitError = ""
         root.gitSnapshotWarning = ""
       }
-      root.refreshGitHistory()
+      if (root._commitPending) {
+        root._commitPending = false
+        commitProcess.running = true
+        return
+      }
+      var widgets = root.allWidgets()
+      for (var wi = 0; wi < widgets.length; wi++) {
+        if (widgets[wi] && typeof widgets[wi].refreshGitHistory === "function") {
+          widgets[wi].refreshGitHistory()
+        }
+      }
+      if (root._pendingSyncAfterCommit) {
+        var pendingSilent = root._pendingSyncSilent
+        var syncTarget = root._pendingSyncTarget || root
+        root._pendingSyncAfterCommit = false
+        root._pendingSyncSilent = false
+        root._pendingSyncTarget = null
+        syncTarget.syncWithRemote(pendingSilent)
+      }
     }
   }
 
@@ -509,6 +715,12 @@ BarWidget {
         root.gitLogHasMore = (parsed.length >= root.gitLogLimit)
       }
     }
+    onExited: {
+      if (root._gitLogPending) {
+        root._gitLogPending = false
+        gitLogProc.running = true
+      }
+    }
   }
 
   Process {
@@ -523,81 +735,284 @@ BarWidget {
   }
 
   Process {
-    id: recoverProc
-    command: ["git", "-C", root.dataDirPath, "show", root.recoveringHash + ":todos.json"]
+    id: gitDeletedScanProc
+    command: [
+      "bash", "-c",
+      'cd "$1" 2>/dev/null || exit 0; ' +
+      'git rev-parse --is-inside-work-tree >/dev/null 2>&1 || exit 0; ' +
+      'git rev-list -n 120 --format="%H|%at|%s" HEAD -- todos.json 2>/dev/null | grep -v "^commit "; ' +
+      'printf "===ARDOISE_BLOBS===\\n"; ' +
+      'git rev-list -n 120 HEAD -- todos.json 2>/dev/null | while IFS= read -r h; do [ -n "$h" ] && printf "%s:todos.json\\n" "$h"; done | git cat-file --batch 2>/dev/null',
+      "_",
+      root.dataDirPath
+    ]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        try {
-          var snapshotStore = JSON.parse(text)
-          var missing = TodoStore.filterMissingTasks(root.store, snapshotStore)
-          if (missing.length > 0) {
-            var updated = TodoStore.cloneStore(root.store)
-            for (var i = 0; i < missing.length; i++) {
-              updated.todos.push(missing[i])
-            }
-            updated.todos.sort(TodoStore.compareTasks)
-            root.saveStore(updated, "Recovered " + missing.length + " missing tasks from " + root.recoveringHash.substring(0, 7))
-          }
-        } catch (_e) {}
+        var live = (root.store && Array.isArray(root.store.todos)) ? root.store.todos : []
+        var arcText = root.getArchiveText()
+        var archived = TodoStore.getArchivedTasks(arcText)
+        var trashed = TodoStore.getDeletedTasks(arcText)
+        root.gitDeletedTasks = GitSync.extractDeletedTasksFromBatch(text, live, archived, trashed)
       }
     }
   }
 
+  function scanGitDeletedHistory() {
+    if (!gitDeletedScanProc.running) {
+      gitDeletedScanProc.running = true
+    }
+  }
+
   Process {
-    id: inspectSnapshotProc
-    command: ["git", "-C", root.dataDirPath, "show", root.inspectingHash + ":todos.json"]
+    id: recoverProc
+    command: [
+      "bash", "-c",
+      'cd "$1" && git show "$2":todos.json 2>/dev/null; echo "---ARDOISE_SPLIT---"; git show "$2"^:todos.json 2>/dev/null',
+      "_",
+      root.dataDirPath,
+      root.recoveringHash
+    ]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
         try {
-          var parsed = JSON.parse(text)
-          root.inspectedSnapshotTasks = (parsed && Array.isArray(parsed.todos)) ? parsed.todos : []
-        } catch (_) {
-          root.inspectedSnapshotTasks = []
-        }
-        if (root.inspectingHash) {
-          inspectParentSnapshotProc.running = true
-        } else {
-          root.inspectedSnapshotDiff = null
+          var parts = text.split("---ARDOISE_SPLIT---")
+          var commitStore = null
+          var parentStore = null
+          try { commitStore = JSON.parse(parts[0]) } catch (_) {}
+          try { parentStore = JSON.parse(parts[1]) } catch (_) {}
+
+          var candidateTasks = []
+          var seenIds = Object.create(null)
+
+          if (commitStore && Array.isArray(commitStore.todos)) {
+            for (var i = 0; i < commitStore.todos.length; i++) {
+              var t = commitStore.todos[i]
+              if (t && t.id !== undefined && !seenIds[String(t.id)]) {
+                seenIds[String(t.id)] = true
+                candidateTasks.push(t)
+              }
+            }
+          }
+
+          if (parentStore && Array.isArray(parentStore.todos)) {
+            for (var j = 0; j < parentStore.todos.length; j++) {
+              var pt = parentStore.todos[j]
+              if (pt && pt.id !== undefined && !seenIds[String(pt.id)]) {
+                seenIds[String(pt.id)] = true
+                candidateTasks.push(pt)
+              }
+            }
+          }
+
+          var missing = TodoStore.filterMissingTasks(root.store, { todos: candidateTasks }, root.getArchiveText())
+          if (missing.length > 0) {
+            var updated = TodoStore.cloneStore(root.store)
+            var nowMs = Date.now()
+            for (var k = 0; k < missing.length; k++) {
+              var rec = TodoStore.cloneTask(missing[k])
+              if (rec) {
+                rec.done = false
+                rec.updatedAt = nowMs
+                if (rec.profile && rec.profile !== "all" && updated.profiles.indexOf(rec.profile) === -1) {
+                  updated.profiles.push(rec.profile)
+                }
+                updated.todos.push(rec)
+              }
+            }
+            updated.todos.sort(TodoStore.compareTasks)
+            var count = missing.length
+            var msg = "Recovered " + count + " deleted task" + (count === 1 ? "" : "s")
+            root.saveStore(updated, msg + " from " + root.recoveringHash.substring(0, 7))
+            var recArc = TodoStore.reconcileArchive(updated, root.getArchiveText())
+            if (recArc.removedCount > 0) {
+              var recArcJson = JSON.stringify(recArc.updatedArchive, null, 2) + "\n"
+              root.lastArchiveText = recArcJson
+              archiveFile.setText(recArcJson)
+            }
+            root.gitRecoverFeedback = msg
+            root.gitRecoverCompleted(count, msg, true)
+            root.refreshGitHistory()
+            root.reinspectCurrentSnapshot()
+          } else {
+            var noTasksMsg = "No deleted tasks to recover"
+            root.gitRecoverFeedback = noTasksMsg
+            root.gitRecoverCompleted(0, noTasksMsg, false)
+          }
+        } catch (_e) {
+          var errMsg = "Failed to recover tasks"
+          root.gitRecoverFeedback = errMsg
+          root.gitRecoverCompleted(0, errMsg, false)
         }
       }
     }
-    onExited: function(code) {
-      if (code !== 0) {
-        root.inspectedSnapshotTasks = []
-        root.inspectedSnapshotDiff = null
+  }
+
+  function _startInspectForHash(h) {
+    root._activeInspectHash = h
+    root._pendingSnapshotTasks = []
+    root._pendingParentTasks = []
+    root._snapExited = false
+    root._snapStreamDone = false
+    root._snapExitCode = 0
+    root._parentExited = false
+    root._parentStreamDone = false
+    root._parentExitCode = 0
+    root.isInspectingSnapshot = true
+    inspectSnapshotProc.running = true
+  }
+
+  function _launchNextQueuedInspect() {
+    var nextHash = root._pendingInspectHash
+    root._pendingInspectHash = ""
+    if (nextHash && nextHash === root.inspectingHash) {
+      root._activeInspectHash = nextHash
+      root.isInspectingSnapshot = true
+      Qt.callLater(function() {
+        if (root._activeInspectHash === root.inspectingHash && !inspectSnapshotProc.running && !inspectParentSnapshotProc.running) {
+          root._startInspectForHash(root._activeInspectHash)
+        }
+      })
+      return true
+    }
+    return false
+  }
+
+  function _maybeFinishSnapStep() {
+    if (!root._snapExited || !root._snapStreamDone) return
+    if (root._pendingInspectHash || root._activeInspectHash !== root.inspectingHash) {
+      if (!root._launchNextQueuedInspect()) {
+        root.isInspectingSnapshot = false
       }
+      return
+    }
+    if (root._snapExitCode === 0 && root.inspectingHash) {
+      root._pendingParentTasks = []
+      root._parentExited = false
+      root._parentStreamDone = false
+      root._parentExitCode = 0
+      inspectParentSnapshotProc.running = true
+    } else {
+      root.inspectedSnapshotTasks = []
+      root.inspectedSnapshotDiff = null
+      root.isInspectingSnapshot = false
+    }
+  }
+
+  function _maybeFinishParentStep() {
+    if (!root._parentExited || !root._parentStreamDone) return
+    if (root._pendingInspectHash || root._activeInspectHash !== root.inspectingHash) {
+      if (!root._launchNextQueuedInspect()) {
+        root.isInspectingSnapshot = false
+      }
+      return
+    }
+    var snapTasks = Array.isArray(root._pendingSnapshotTasks) ? root._pendingSnapshotTasks : []
+    var parentTasks = (root._parentExitCode === 0 && Array.isArray(root._pendingParentTasks)) ? root._pendingParentTasks : []
+    root.inspectedSnapshotTasks = snapTasks
+    root.inspectedSnapshotDiff = GitSync.computeSnapshotDiff(
+      snapTasks,
+      parentTasks,
+      (root.store && Array.isArray(root.store.todos)) ? root.store.todos : [],
+      TodoStore.getArchivedTasks(root.getArchiveText())
+    )
+    root.isInspectingSnapshot = false
+  }
+
+  Process {
+    id: inspectSnapshotProc
+    command: ["git", "-C", root.dataDirPath, "show", root._activeInspectHash + ":todos.json"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        if (root._activeInspectHash === root.inspectingHash) {
+          try {
+            var parsed = JSON.parse(text)
+            root._pendingSnapshotTasks = (parsed && Array.isArray(parsed.todos)) ? parsed.todos : []
+          } catch (_) {
+            root._pendingSnapshotTasks = []
+          }
+        }
+        root._snapStreamDone = true
+        root._maybeFinishSnapStep()
+      }
+    }
+    onExited: function(code) {
+      root._snapExitCode = code
+      root._snapExited = true
+      root._maybeFinishSnapStep()
     }
   }
 
   Process {
     id: inspectParentSnapshotProc
-    command: ["git", "-C", root.dataDirPath, "show", root.inspectingHash + "^:todos.json"]
+    command: ["git", "-C", root.dataDirPath, "show", root._activeInspectHash + "^:todos.json"]
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
-        var parentTasks = []
-        try {
-          var parsed = JSON.parse(text)
-          parentTasks = (parsed && Array.isArray(parsed.todos)) ? parsed.todos : []
-        } catch (_) {
-          parentTasks = []
+        if (root._activeInspectHash === root.inspectingHash) {
+          try {
+            var parsed = JSON.parse(text)
+            root._pendingParentTasks = (parsed && Array.isArray(parsed.todos)) ? parsed.todos : []
+          } catch (_) {
+            root._pendingParentTasks = []
+          }
         }
-        root.inspectedSnapshotDiff = GitSync.computeSnapshotDiff(
-          root.inspectedSnapshotTasks,
-          parentTasks,
-          (root.store && Array.isArray(root.store.todos)) ? root.store.todos : []
-        )
+        root._parentStreamDone = true
+        root._maybeFinishParentStep()
       }
     }
     onExited: function(code) {
-      if (code !== 0) {
-        root.inspectedSnapshotDiff = GitSync.computeSnapshotDiff(
-          root.inspectedSnapshotTasks,
-          [],
-          (root.store && Array.isArray(root.store.todos)) ? root.store.todos : []
-        )
+      root._parentExitCode = code
+      root._parentExited = true
+      root._maybeFinishParentStep()
+    }
+  }
+
+  Process {
+    id: rollbackProc
+    command: [
+      "bash", "-c",
+      'cd "$1" && ' +
+      'git add todos.json todos-archive.json 2>/dev/null || true; ' +
+      'if ! git diff --cached --quiet 2>/dev/null; then ' +
+      '  printf \'%s\\n\' "$4" | git commit -F - || exit 1; ' +
+      'fi && ' +
+      'git checkout "$2" -- todos.json && ' +
+      'if git cat-file -e "$2:todos-archive.json" 2>/dev/null; then ' +
+      '  git checkout "$2" -- todos-archive.json && git add todos.json todos-archive.json; ' +
+      'else ' +
+      '  git add todos.json; ' +
+      'fi && ' +
+      'if ! git diff --cached --quiet; then ' +
+      '  printf \'[%s] Restored snapshot %s\\n\' "$3" "${2:0:7}" | git commit -F -; ' +
+      'fi',
+      "_",
+      root.dataDirPath,
+      root.rollingBackHash,
+      root.deviceName,
+      GitSync.buildCommitMessage(root.deviceName, "Snapshot before rollback", root.pendingCount)
+    ]
+    stderr: StdioCollector {
+      id: rollbackStderr
+      waitForEnd: true
+    }
+    onExited: function(code) {
+      var h = root.rollingBackHash
+      root.rollingBackHash = ""
+      root.primaryWidget()._suppressExternalCommitUntil = Date.now() + 1500
+      todoFile.reload()
+      archiveFile.reload()
+      if (code === 0) {
+        root.refreshGitHistory()
+        root.reinspectCurrentSnapshot()
+        var rollbackMsg = "Rolled back to " + h.substring(0, 7)
+        root.gitRollbackCompleted(h, rollbackMsg, true)
+      } else {
+        var err = rollbackStderr ? rollbackStderr.text.trim() : ""
+        var errMsg = err ? GitSync.diagnoseSnapshotError(err, code) : ("Rollback failed (code " + code + ")")
+        root.gitRollbackCompleted(h, errMsg, false)
       }
     }
   }
@@ -607,6 +1022,14 @@ BarWidget {
     command: [
       "bash", "-c",
       'cd "$1" && ' +
+      'git add todos.json todos-archive.json 2>/dev/null || true; ' +
+      'if ! git diff --cached --quiet 2>/dev/null; then ' +
+      '  COMMIT_OUT=$(printf \'%s\\n\' "$3" | git commit -F - 2>&1); ' +
+      '  if [ $? -ne 0 ]; then ' +
+      '    echo "$COMMIT_OUT"; ' +
+      '    exit 5; ' +
+      '  fi; ' +
+      'fi; ' +
       'if git remote get-url origin >/dev/null 2>&1; then ' +
       '  if [ -x "$2" ] && ! "$2" "$1" origin 2>&1; then ' +
       '    echo "DESTINATION_NOT_PRIVATE"; ' +
@@ -649,9 +1072,11 @@ BarWidget {
       'fi',
       "_",
       root.dataDirPath,
-      root.checkRemotePrivacyPath
+      root.checkRemotePrivacyPath,
+      GitSync.buildCommitMessage(root.deviceName, root.lastCommitAction, root.pendingCount)
     ]
     stdout: StdioCollector {
+      id: syncStdout
       waitForEnd: true
       onStreamFinished: {
         var out = text.trim()
@@ -660,25 +1085,37 @@ BarWidget {
           root.gitSyncStatus = "error"
           root.gitSyncMessage = "Push blocked: Remote repository is public. Personal tasks must only be stored in private repositories."
         } else if (out.indexOf("NEEDS_MERGE") !== -1) {
+          root.gitSnapshotWarning = ""
           mergeRemoteChangesProc.running = true
         } else if (out.indexOf("INITIALIZED_AND_PUSHED") !== -1) {
+          root.gitSnapshotWarning = ""
           root.gitSyncStatus = "success"
           root.gitSyncMessage = "Initialized remote & pushed tasks"
           root.refreshGitHistory()
         } else if (out.indexOf("UP_TO_DATE") !== -1 || out.indexOf("Everything up-to-date") !== -1) {
+          root.gitSnapshotWarning = ""
           root.gitSyncStatus = "success"
           root.gitSyncMessage = "Up to date"
           root.refreshGitHistory()
         } else if (out.indexOf("NO_REMOTE") !== -1) {
+          root.gitSnapshotWarning = ""
           root.gitSyncStatus = "idle"
           root.gitSyncMessage = "No remote configured"
+          root.refreshGitHistory()
         }
       }
     }
     onExited: function(code) {
-      if (code !== 0) {
+      if (code === 5) {
+        var rawOut = root.lastSyncOutput || (syncStdout ? syncStdout.text.trim() : "")
+        var snapErr = GitSync.diagnoseSnapshotError(rawOut, code)
+        root.gitSnapshotWarning = snapErr
         root.gitSyncStatus = "error"
-        root.gitSyncMessage = GitSync.diagnoseGitSyncError(root.lastSyncOutput, code)
+        root.gitSyncMessage = snapErr || GitSync.diagnoseGitSyncError(rawOut, code)
+      } else if (code !== 0) {
+        var errOut = root.lastSyncOutput || (syncStdout ? syncStdout.text.trim() : "")
+        root.gitSyncStatus = "error"
+        root.gitSyncMessage = GitSync.diagnoseGitSyncError(errOut, code)
       }
     }
   }
@@ -700,10 +1137,13 @@ BarWidget {
             var remoteTodos = parts[0].trim()
             var remoteArchive = parts[1].trim()
             if (remoteTodos) {
-              var mergedStore = TodoStore.mergeStores(root.store, remoteTodos)
               var mergedArch = TodoStore.mergeArchives(root.getArchiveText(), remoteArchive)
+              var mergedStore = TodoStore.mergeStores(root.store, remoteTodos, mergedArch)
+              mergedArch = TodoStore.reconcileArchive(mergedStore, mergedArch).updatedArchive
               root.store = mergedStore
-              todoFile.setText(JSON.stringify(mergedStore, null, 2) + "\n")
+              var mergedStoreJson = JSON.stringify(mergedStore, null, 2) + "\n"
+              root._recordSelfTodoWrite(mergedStoreJson)
+              todoFile.setText(mergedStoreJson)
               var json = JSON.stringify(mergedArch, null, 2) + "\n"
               root.lastArchiveText = json
               archiveFile.setText(json)
@@ -732,8 +1172,13 @@ BarWidget {
     if (resetLimit !== false) {
       root.gitLogLimit = 30
     }
-    gitLogProc.running = true
+    if (gitLogProc.running) {
+      root._gitLogPending = true
+    } else {
+      gitLogProc.running = true
+    }
     gitRemoteProc.running = true
+    root.scanGitDeletedHistory()
   }
 
   function loadMoreGitHistory() {
@@ -772,19 +1217,10 @@ BarWidget {
     if (!hashStr) return
     var h = String(hashStr).trim()
     if (!/^[0-9a-fA-F]{4,40}$/.test(h)) return
-    Quickshell.execDetached([
-      "bash", "-c",
-      'cd "$1" && git checkout "$2" -- todos.json todos-archive.json && printf \'[%s] Restored snapshot %s\\n\' "$3" "${2:0:7}" | git commit -F -',
-      "_",
-      root.dataDirPath,
-      h,
-      root.deviceName
-    ])
-    Qt.callLater(function() {
-      todoFile.reload()
-      archiveFile.reload()
-      root.refreshGitHistory()
-    })
+    if (rollbackProc.running) return
+    root.primaryWidget()._stopAutoCommitTimer()
+    root.rollingBackHash = h
+    rollbackProc.running = true
   }
 
   function recoverFromCommit(hashStr) {
@@ -796,20 +1232,71 @@ BarWidget {
   }
 
   function recoverSingleTask(task) {
-    if (!task || task.id === undefined) return false
-    if (root.store && TodoStore.getTaskById(root.store, task.id)) return false
+    if (!task || task.id === undefined) {
+      root.gitRecoverCompleted(0, "Invalid task", false)
+      return false
+    }
+    if (root.store && TodoStore.getTaskById(root.store, task.id)) {
+      root.gitRecoverCompleted(0, "Task already present in store", false)
+      return false
+    }
     var updated = TodoStore.cloneStore(root.store)
     var recovered = TodoStore.cloneTask(task)
+    if (!recovered) {
+      root.gitRecoverCompleted(0, "Could not restore task", false)
+      return false
+    }
     recovered.done = false
+    recovered.updatedAt = Math.max(Date.now(), (Number(task.deletedAt) || 0) + 1)
+    if (recovered.profile && recovered.profile !== "all" && updated.profiles.indexOf(recovered.profile) === -1) {
+      updated.profiles.push(recovered.profile)
+    }
     updated.todos.push(recovered)
     updated.todos.sort(TodoStore.compareTasks)
-    root.saveStore(updated, "Recover task: " + String(task.title || "").substring(0, 30))
+    var titlePreview = String(task.title || "").substring(0, 25)
+    var msg = "Recovered: " + titlePreview
+    root.saveStore(updated, "Recover task: " + titlePreview)
+    var recArc = TodoStore.reconcileArchive(updated, root.getArchiveText())
+    if (recArc.removedCount > 0) {
+      var recArcJson = JSON.stringify(recArc.updatedArchive, null, 2) + "\n"
+      root.lastArchiveText = recArcJson
+      archiveFile.setText(recArcJson)
+    }
+    // Immediately prune from cached gitDeletedTasks so UI reflects recovery synchronously
+    if (Array.isArray(root.gitDeletedTasks) && root.gitDeletedTasks.length > 0) {
+      var nextGitDel = []
+      for (var gd = 0; gd < root.gitDeletedTasks.length; gd++) {
+        if (root.gitDeletedTasks[gd] && String(root.gitDeletedTasks[gd].id) !== String(task.id)) {
+          nextGitDel.push(root.gitDeletedTasks[gd])
+        }
+      }
+      root.gitDeletedTasks = nextGitDel
+    }
+    root.gitRecoverFeedback = msg
+    root.gitRecoverCompleted(1, msg, true)
+    root.refreshGitHistory()
+    root.reinspectCurrentSnapshot()
     return true
+  }
+
+  function reinspectCurrentSnapshot() {
+    if (!root.inspectingHash) return
+    var h = root.inspectingHash
+    root.isInspectingSnapshot = true
+    if (inspectSnapshotProc.running || inspectParentSnapshotProc.running) {
+      root._pendingInspectHash = h
+      return
+    }
+    root._pendingInspectHash = ""
+    root._startInspectForHash(h)
   }
 
   function inspectSnapshot(hashStr) {
     if (!hashStr) {
       root.inspectingHash = ""
+      root._pendingInspectHash = ""
+      root._activeInspectHash = ""
+      root.isInspectingSnapshot = false
       root.inspectedSnapshotTasks = []
       root.inspectedSnapshotDiff = null
       return
@@ -817,18 +1304,45 @@ BarWidget {
     var h = String(hashStr).trim()
     if (!/^[0-9a-fA-F]{4,40}$/.test(h)) {
       root.inspectingHash = ""
+      root._pendingInspectHash = ""
+      root._activeInspectHash = ""
+      root.isInspectingSnapshot = false
       root.inspectedSnapshotTasks = []
       root.inspectedSnapshotDiff = null
       return
     }
-    if (root.inspectingHash === h && inspectSnapshotProc.running) return
+    var hashChanged = (root.inspectingHash !== h)
     root.inspectingHash = h
-    inspectSnapshotProc.running = true
+    if (hashChanged) {
+      root.inspectedSnapshotTasks = []
+      root.inspectedSnapshotDiff = null
+    }
+    root.isInspectingSnapshot = true
+    if (inspectSnapshotProc.running || inspectParentSnapshotProc.running) {
+      root._pendingInspectHash = h
+      return
+    }
+    root._pendingInspectHash = ""
+    root._startInspectForHash(h)
   }
 
-  function syncWithRemote() {
+  function syncWithRemote(silent) {
+    var primary = root.primaryWidget()
+    primary._stopAutoCommitTimer()
+    root.isBackgroundSync = Boolean(silent)
     root.gitSyncStatus = "syncing"
     root.gitSyncMessage = "Syncing..."
+    if (primary._isCommitRunning) {
+      primary._pendingSyncTarget = root
+      primary._pendingSyncAfterCommit = true
+      primary._pendingSyncSilent = Boolean(silent)
+      return
+    }
+    if (syncProcess.running) return
+    if (primary !== root && primary.lastCommitAction) {
+      root.lastCommitAction = primary.lastCommitAction
+    }
+    root.lastSyncOutput = ""
     syncProcess.running = true
   }
 
@@ -873,6 +1387,7 @@ BarWidget {
     if (setupGitRemoteProc.running) return "already_running"
     var name = (repoName && String(repoName).trim()) ? String(repoName).trim() : "ardoise-tasks"
     if (!/^[a-zA-Z0-9_\-\.]+$/.test(name)) return "invalid_repo_name"
+    root.isBackgroundSync = false
     root.gitSyncStatus = "syncing"
     root.gitSyncMessage = "Setting up GitHub repository..."
     setupGitRemoteProc.targetRepoName = name
@@ -888,9 +1403,30 @@ BarWidget {
     atomicWrites: true
     printErrors: false
     onLoaded: {
-      root.loadTodos(text())
+      var raw = text()
+      var wasLoadedOk = root._storeLoadedOk
+      var prevStore = wasLoadedOk ? root.store : null
+      root.loadTodos(raw)
       root._storeLoaded = true
+      root._storeLoadedOk = true
       root.maybeReconcileArchive()
+      if (wasLoadedOk && root._gitRepoInitialized && root.isPrimaryWidget()) {
+        var recent = Array.isArray(root._recentWrittenTodoJsons) ? root._recentWrittenTodoJsons : []
+        var matchedIdx = recent.indexOf(raw)
+        var isSelfWrite = (matchedIdx !== -1) || (Date.now() < root._suppressExternalCommitUntil)
+        if (matchedIdx !== -1) {
+          var nextRecent = recent.slice()
+          nextRecent.splice(matchedIdx, 1)
+          root._recentWrittenTodoJsons = nextRecent
+        }
+        if (!isSelfWrite) {
+          var externalAction = GitSync.describeStoreChange(prevStore, root.store)
+          if (externalAction) {
+            root.triggerAutoCommit(externalAction)
+          }
+        }
+      }
+      root.maybeFlushStartupSnapshot()
     }
     onLoadFailed: {
       root.loadTodos("{}")
@@ -911,10 +1447,12 @@ BarWidget {
       root.lastArchiveText = text()
       root._archiveLoaded = true
       root.maybeReconcileArchive()
+      root.maybeFlushStartupSnapshot()
     }
     onLoadFailed: {
-      root.lastArchiveText = "{\"version\":1,\"archived\":[]}"
+      root.lastArchiveText = "{\"version\":1,\"archived\":[],\"deleted\":[]}"
       root._archiveLoaded = true
+      root.maybeFlushStartupSnapshot()
     }
     onSaved: root._completeWrite(true)
     onSaveFailed: root._completeWrite(false)
@@ -973,6 +1511,15 @@ BarWidget {
       ? root.bar.moduleWidgets(root.moduleName)
       : []
     return (items && items.length > 0) ? items : [root]
+  }
+
+  function primaryWidget() {
+    var widgets = root.allWidgets()
+    return (widgets && widgets.length > 0 && widgets[0]) ? widgets[0] : root
+  }
+
+  function isPrimaryWidget() {
+    return root.primaryWidget() === root
   }
 
   function findTargetWidget() {
@@ -1040,7 +1587,7 @@ BarWidget {
       return "ok"
     }
     function add(task: string): string { root.addTodo(task); return "ok" }
-    function addDetailed(task: string, notes: string, reminder: string): string {
+    function addDetailed(task: string, notes: string, reminder: string, dueDate: string): string {
       var t = String(task || "").trim()
       var d = String(notes || "")
       var r = reminder && String(reminder).trim() ? String(reminder).trim() : null
@@ -1054,7 +1601,64 @@ BarWidget {
         var custom = TodoStore.parseCustomReminder(r)
         if (custom && custom.iso) finalRem = custom.iso
       }
-      root.addTodo(t, d, null, finalRem)
+      var dueStr = (dueDate !== undefined && dueDate && String(dueDate).trim()) ? String(dueDate).trim() : null
+      var finalDue = dueStr
+      if (dueStr && TodoStore && typeof TodoStore.parseCustomDate === "function") {
+        var parsedDue = TodoStore.parseCustomDate(dueStr)
+        if (parsedDue && parsedDue.iso) finalDue = parsedDue.iso
+      }
+      if (finalDue) {
+        root.saveStore(TodoStore.addTodo(root.store, t, d, null, finalRem, null, null, finalDue), "Add task")
+      } else {
+        root.addTodo(t, d, null, finalRem)
+      }
+      return "ok"
+    }
+    function setDueDate(idStr: string, dateStr: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      var d = String(dateStr || "").trim()
+      var finalDue = d
+      if (d.length > 0 && TodoStore && typeof TodoStore.parseCustomDate === "function") {
+        var parsed = TodoStore.parseCustomDate(d)
+        if (parsed && parsed.iso) finalDue = parsed.iso
+      }
+      root.updateTodo(id, { dueDate: finalDue.length > 0 ? finalDue : null })
+      return "ok"
+    }
+    function clearDueDate(idStr: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      root.updateTodo(id, { dueDate: null })
+      return "ok"
+    }
+    function addReminder(idStr: string, reminderStr: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      var r = String(reminderStr || "").trim()
+      if (!r) return "invalid_reminder"
+      var finalRem = r
+      var computed = (TodoStore && typeof TodoStore.computePresetReminder === "function")
+        ? TodoStore.computePresetReminder(r)
+        : null
+      if (computed) finalRem = computed
+      else if (TodoStore && typeof TodoStore.parseCustomReminder === "function") {
+        var parsed = TodoStore.parseCustomReminder(r)
+        if (parsed && parsed.iso) finalRem = parsed.iso
+      }
+      root.saveStore(TodoStore.addReminder(root.store, id, finalRem), "Add reminder")
+      return "ok"
+    }
+    function removeReminder(idStr: string, reminderIdOrIdx: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      root.saveStore(TodoStore.removeReminder(root.store, id, reminderIdOrIdx), "Remove reminder")
+      return "ok"
+    }
+    function clearReminders(idStr: string): string {
+      var id = Number(idStr)
+      if (isNaN(id)) return "invalid_id"
+      root.saveStore(TodoStore.clearReminders(root.store, id), "Clear reminders")
       return "ok"
     }
     function toggleTodo(idStr: string): string {
@@ -1084,6 +1688,13 @@ BarWidget {
             if (parsed && parsed.iso) fields.reminder = parsed.iso
           }
         }
+        if (fields && fields.dueDate && typeof fields.dueDate === "string") {
+          var dueInput = fields.dueDate.trim()
+          if (dueInput.length > 0 && TodoStore && typeof TodoStore.parseCustomDate === "function") {
+            var parsedD = TodoStore.parseCustomDate(dueInput)
+            if (parsedD && parsedD.iso) fields.dueDate = parsedD.iso
+          }
+        }
         root.updateTodo(id, fields)
         return "ok"
       } catch (e) {
@@ -1098,9 +1709,14 @@ BarWidget {
       if (isNaN(id)) return "invalid_id"
       var task = TodoStore.getTaskById(root.store, id)
       if (task) return JSON.stringify(task)
-      var arc = TodoStore.getArchivedTasks(root.getArchiveText())
+      var arcText = root.getArchiveText()
+      var arc = TodoStore.getArchivedTasks(arcText)
       for (var i = 0; i < arc.length; i++) {
         if (arc[i] && String(arc[i].id) === String(id)) return JSON.stringify(arc[i])
+      }
+      var allDel = root.getAllDeletedTasks()
+      for (var j = 0; j < allDel.length; j++) {
+        if (allDel[j] && String(allDel[j].id) === String(id)) return JSON.stringify(allDel[j])
       }
       return "not_found"
     }
@@ -1120,14 +1736,21 @@ BarWidget {
     function archiveCount(): string { return String(TodoStore.getArchivedCount(root.getArchiveText())) }
     function unarchive(id: string): string { return root.unarchiveTask(id) ? "ok" : "busy" }
     function purgeArchived(id: string): string { return root.purgeArchivedTask(id) ? "ok" : "busy" }
+    function deleted(): string { return JSON.stringify(TodoStore.getDeletedTasks(root.getArchiveText())) }
+    function deletedCount(): string { return String(TodoStore.getDeletedCount(root.getArchiveText())) }
+    function searchDeleted(queryStr: string): string {
+      return JSON.stringify(TodoStore.filterDeletedTasks(root.getAllDeletedTasks(), queryStr || ""))
+    }
+    function restoreDeleted(id: string): string { return root.restoreDeletedTask(id) ? "ok" : "busy" }
+    function purgeDeleted(id: string): string { return root.purgeDeletedTask(id) ? "ok" : "busy" }
     function gitHistory(): string { return root.lastGitLog || "[]" }
     function gitRollback(hashStr: string): string { root.rollbackToCommit(hashStr); return "ok" }
     function gitRecover(hashStr: string): string { root.recoverFromCommit(hashStr); return "ok" }
-    function gitSync(): string { root.syncWithRemote(); return "ok" }
+    function gitSync(): string { root.syncWithRemote(true); return "ok" }
     function gitSetRemote(urlStr: string): string { return root.setRemoteUrl(urlStr) }
     function gitGetRemote(): string { return root.remoteUrl }
     function gitSearch(queryStr: string): string {
-      return JSON.stringify(GitSync.filterSnapshots(root.gitSnapshots, queryStr || ""))
+      return JSON.stringify(GitSync.filterSnapshots(root.gitSnapshots, queryStr || "", root.gitDeletedTasks))
     }
     function gitSnapshotWarning(): string { return root.gitSnapshotWarning || "" }
     function gitDisableSigning(): string { root.disableLocalSigning(); return "ok" }

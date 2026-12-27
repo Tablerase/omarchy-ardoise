@@ -42,25 +42,52 @@ Item {
   property var store: TodoStore.defaultStore()
   property string baseProfile: "personal"
   property string selectedProfile: "personal"
+  property string selectedDueDate: ""
   property string selectedReminder: ""
   property bool showNote: false
+  property bool showDueDateOptions: false
   property bool showReminderOptions: false
 
   property string draftTitle: ""
   property string draftDescription: ""
   property string draftProfile: ""
+  property bool profileManuallySelected: false
+  property string draftDueDate: ""
   property string draftReminder: ""
+  property var draftReminders: []
+  property var selectedReminders: []
   property var detectedContext: null
   property bool attachLocation: true
-  readonly property bool hasDraft: draftTitle.trim().length > 0 || draftDescription.trim().length > 0
+  readonly property bool hasDraft: draftTitle.trim().length > 0 || draftDescription.trim().length > 0 || draftDueDate.trim().length > 0 || draftReminder.trim().length > 0 || (draftReminders && draftReminders.length > 0)
+  readonly property bool hasSubModalOpen: Boolean((datePicker && datePicker.isOpen)
+    || (reminderPicker && reminderPicker.isOpen)
+    || (profileIconPicker && profileIconPicker.isOpen)
+    || root.showProfileSearchBox
+    || root.showTagSearchBox)
+  readonly property bool canClearDraft: !root.isEditMode && (
+    root.hasDraft
+    || root.showNote
+    || root.showDueDateOptions
+    || root.showReminderOptions
+    || root.showTitleError
+    || root.profileManuallySelected
+    || (root.editTags && root.editTags.length > 0)
+    || taskInput.text.length > 0
+    || Boolean(descNotesArea && ((descNotesArea.text && descNotesArea.text.length > 0)
+        || (descNotesArea.textArea && descNotesArea.textArea.text.length > 0)))
+  )
 
   property bool showTitleError: false
+  readonly property alias titleInput: taskInput
+  readonly property alias notesArea: descNotesArea
+  readonly property alias cardItem: card
   readonly property var parsedInput: TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
   readonly property bool hasValidTitle: Boolean(parsedInput && parsedInput.title && parsedInput.title.trim().length > 0)
   readonly property bool canSubmit: hasValidTitle
   readonly property color secondaryText: TodoStore.getReadableSecondary(Color.popups.background, Color.muted, Color.foreground)
 
   property var reminderPresets: TodoStore.getReminderPresets()
+  property var dueDatePresets: TodoStore.getDueDatePresets()
 
   // --- Task Edit Mode State ---
   property var editingTaskId: null
@@ -126,6 +153,7 @@ Item {
 
   function refreshReminderPresets() {
     reminderPresets = TodoStore.getReminderPresets()
+    dueDatePresets = TodoStore.getDueDatePresets()
   }
 
   // --- Profile & Tag Autocomplete State ---
@@ -222,6 +250,7 @@ Item {
 
     if (autocompleteMode === "profile") {
       var cleanProf = TodoStore.cleanProfileName(item)
+      root.profileManuallySelected = true
       root.baseProfile = cleanProf
       root.selectedProfile = cleanProf
     }
@@ -234,14 +263,16 @@ Item {
     autocompleteIndex = 0
   }
 
-  property string focusSection: "title" // "title", "profiles", "options", "notes", "reminders", "actions"
-  property int optionIndex: 0 // 0: note, 1: reminder
+  property string focusSection: "title" // "title", "profiles", "options", "notes", "dueDate", "reminders", "actions"
+  property int optionIndex: 0 // 0: note, 1: due date, 2: reminder
+  property int dueDatePresetIndex: 0
   property int reminderPresetIndex: 0
   property int actionIndex: 1 // 0: cancel, 1: add
 
   function getActiveSections() {
     var secs = ["title", "options"]
     if (root.showNote) secs.push("notes")
+    if (root.showDueDateOptions) secs.push("dueDate")
     if (root.showReminderOptions) secs.push("reminders")
     secs.push("profiles")
     if (root.isEditMode || (root.activeTags && root.activeTags.length > 0) || root.showTagSearchBox) secs.push("tags")
@@ -283,45 +314,385 @@ Item {
     var nextIdx = next - 1
     root.profileChipIndex = nextIdx
     if (nextIdx >= 0 && nextIdx < count) {
+      root.profileManuallySelected = true
+      root.baseProfile = profs[nextIdx]
       root.selectedProfile = profs[nextIdx]
       root.ensureProfileVisible(root.selectedProfile)
     }
   }
 
+  function cycleDueDatePreset(step) {
+    var count = root.dueDatePresets.length + 1 + (root.selectedDueDate ? 1 : 0)
+    if (count <= 0) return
+    dueDatePresetIndex = (dueDatePresetIndex + step + count) % count
+  }
+
+  function copyList(val) {
+    var out = []
+    if (TodoStore.isList(val)) {
+      for (var i = 0; i < val.length; i++) out.push(val[i])
+    }
+    return out
+  }
+
   function cycleReminderPreset(step) {
-    var count = root.reminderPresets.length + 1 + (root.selectedReminder ? 1 : 0)
+    var actCount = TodoStore.isList(root.selectedReminders) ? root.selectedReminders.length : (root.selectedReminder ? 1 : 0)
+    var count = actCount + (root.reminderPresets ? root.reminderPresets.length : 0) + 1 + (actCount > 0 ? 1 : 0)
     if (count <= 0) return
     reminderPresetIndex = (reminderPresetIndex + step + count) % count
   }
 
+  function isClearDraftShortcut(event) {
+    if (!event) return false
+    var isClearKey = (event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete)
+    var hasCtrl = Boolean(event.modifiers & Qt.ControlModifier)
+    var hasBlockingMods = Boolean(event.modifiers & (Qt.AltModifier | Qt.MetaModifier))
+    return isClearKey && hasCtrl && !hasBlockingMods
+  }
+
+  function handleClearDraftShortcut(event) {
+    if (!isClearDraftShortcut(event)) return false
+    if (root.isEditMode || root.hasSubModalOpen) return false
+    if (root.canClearDraft) {
+      root.clearDraft()
+    }
+    event.accepted = true
+    return true
+  }
+
+  function handleTitleKeyPress(event) {
+    return root.handleClearDraftShortcut(event)
+  }
+
+  function handleCardKeyPress(event) {
+    if ((datePicker && datePicker.isOpen) || (reminderPicker && reminderPicker.isOpen) || (profileIconPicker && profileIconPicker.isOpen)) {
+      event.accepted = true
+      return
+    }
+
+    if (root.handleClearDraftShortcut(event)) {
+      return
+    }
+
+    if (event.key === Qt.Key_Escape) {
+      event.accepted = true
+      root.dismiss()
+      return
+    }
+
+    if (event.key === Qt.Key_Tab) {
+      event.accepted = true
+      root.advanceSection(1)
+      return
+    }
+
+    if (event.key === Qt.Key_Backtab) {
+      event.accepted = true
+      root.advanceSection(-1)
+      return
+    }
+
+    if (event.key === Qt.Key_Down || event.text === "j") {
+      event.accepted = true
+      root.advanceSection(1)
+      return
+    }
+
+    if (event.key === Qt.Key_Up || event.text === "k") {
+      event.accepted = true
+      root.advanceSection(-1)
+      return
+    }
+
+    if ((event.key === Qt.Key_Delete || event.text === "x") && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+      if (root.focusSection === "reminders") {
+        var activeRemCount = TodoStore.isList(root.selectedReminders) ? root.selectedReminders.length : 0
+        if (activeRemCount > 0 && root.reminderPresetIndex < activeRemCount) {
+          event.accepted = true
+          var nextRemList = root.copyList(root.selectedReminders)
+          nextRemList.splice(root.reminderPresetIndex, 1)
+          root.selectedReminders = nextRemList
+          root.selectedReminder = nextRemList[0] || ""
+          root.reminderPresetIndex = Math.max(0, nextRemList.length - 1)
+          return
+        }
+      }
+    }
+
+    if (event.key === Qt.Key_Left || event.text === "h") {
+      event.accepted = true
+      if (root.focusSection === "profiles") {
+        root.cycleProfileSelection(-1)
+      } else if (root.focusSection === "tags") {
+        var tagCountL = root.activeTags ? root.activeTags.length : 0
+        if (root.tagChipIndex > -1) {
+          root.tagChipIndex--
+        } else {
+          root.tagChipIndex = tagCountL - 1
+        }
+      } else if (root.focusSection === "options") {
+        root.optionIndex = Math.max(0, root.optionIndex - 1)
+      } else if (root.focusSection === "dueDate") {
+        root.cycleDueDatePreset(-1)
+      } else if (root.focusSection === "reminders") {
+        root.cycleReminderPreset(-1)
+      } else if (root.focusSection === "actions") {
+        root.actionIndex = 0
+      }
+      return
+    }
+
+    if (event.key === Qt.Key_Right || event.text === "l") {
+      event.accepted = true
+      if (root.focusSection === "profiles") {
+        root.cycleProfileSelection(1)
+      } else if (root.focusSection === "tags") {
+        var tagCountR = root.activeTags ? root.activeTags.length : 0
+        if (root.tagChipIndex < tagCountR - 1) {
+          root.tagChipIndex++
+        } else {
+          root.tagChipIndex = -1
+        }
+      } else if (root.focusSection === "options") {
+        root.optionIndex = Math.min(2, root.optionIndex + 1)
+      } else if (root.focusSection === "dueDate") {
+        root.cycleDueDatePreset(1)
+      } else if (root.focusSection === "reminders") {
+        root.cycleReminderPreset(1)
+      } else if (root.focusSection === "actions") {
+        root.actionIndex = 1
+      }
+      return
+    }
+
+    if (root.focusSection === "profiles") {
+      if (event.text === "/") {
+        event.accepted = true
+        root.profileChipIndex = -1
+        root.showProfileSearchBox = true
+        return
+      }
+      if (event.text === "e" || event.text === "E" || event.key === Qt.Key_E || event.text === "I") {
+        event.accepted = true
+        if (profileIconPicker && root.profileChipIndex >= 0) {
+          var profs = TodoStore.getSortedProfiles(root.store, false, root.selectedProfile)
+          var target = (root.profileChipIndex < profs.length) ? profs[root.profileChipIndex] : root.selectedProfile
+          profileIconPicker.open(target, TodoStore.getProfileGlyph(target, root.store))
+        }
+        return
+      }
+    }
+
+    if (root.focusSection === "tags") {
+      if ((event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace || event.text === "x" || event.text === "X" || event.key === Qt.Key_X)
+          && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+        event.accepted = true
+        if (root.tagChipIndex >= 0 && root.activeTags && root.tagChipIndex < root.activeTags.length) {
+          root.removeEditTag(root.activeTags[root.tagChipIndex])
+        }
+        return
+      }
+      if (event.text === "/") {
+        event.accepted = true
+        root.tagChipIndex = -1
+        root.showTagSearchBox = true
+        return
+      }
+    }
+
+    if (root.focusSection === "location") {
+      if ((event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace || event.text === "x" || event.text === "X" || event.key === Qt.Key_X)
+          && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+        event.accepted = true
+        root.attachLocation = false
+        root.advanceSection(1)
+        return
+      }
+    }
+
+    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+      event.accepted = true
+      if (root.focusSection === "tags") {
+        if (root.tagChipIndex === -1) {
+          root.showTagSearchBox = !root.showTagSearchBox
+        } else if (root.tagChipIndex >= 0 && root.activeTags && root.tagChipIndex < root.activeTags.length) {
+          root.removeEditTag(root.activeTags[root.tagChipIndex])
+        }
+        return
+      }
+      if (root.focusSection === "location") {
+        root.attachLocation = false
+        root.advanceSection(1)
+        return
+      }
+      if (root.focusSection === "options") {
+        if (root.optionIndex === 0) {
+          root.showNote = !root.showNote
+          if (root.showNote) {
+            root.focusSection = "notes"
+            Qt.callLater(function() { if (descNotesArea) descNotesArea.forceActiveFocus() })
+          }
+        } else if (root.optionIndex === 1) {
+          root.showDueDateOptions = !root.showDueDateOptions
+          if (root.showDueDateOptions) {
+            root.focusSection = "dueDate"
+            root.dueDatePresetIndex = 0
+          }
+        } else {
+          root.showReminderOptions = !root.showReminderOptions
+          if (root.showReminderOptions) {
+            root.focusSection = "reminders"
+            root.reminderPresetIndex = 0
+          }
+        }
+      } else if (root.focusSection === "notes") {
+        if (descNotesArea) descNotesArea.forceActiveFocus()
+      } else if (root.focusSection === "dueDate") {
+        var isCustomDueQA = Boolean(root.selectedDueDate && (!root.dueDatePresets || !root.dueDatePresets.some(function(p) { return p && p.value === root.selectedDueDate; })))
+        var presetsDueLenQA = root.dueDatePresets ? root.dueDatePresets.length : 0
+        if (isCustomDueQA) {
+          if (root.dueDatePresetIndex === 0) {
+            if (datePicker) datePicker.open(root.selectedDueDate)
+          } else if (root.dueDatePresetIndex >= 1 && root.dueDatePresetIndex <= presetsDueLenQA) {
+            var pIdxDue = root.dueDatePresetIndex - 1
+            root.selectedDueDate = root.dueDatePresets[pIdxDue].value
+            root.showDueDateOptions = false
+            root.focusSection = "options"
+          } else if (root.dueDatePresetIndex === presetsDueLenQA + 1) {
+            root.selectedDueDate = ""
+            root.showDueDateOptions = false
+            root.focusSection = "options"
+          }
+        } else {
+          if (root.dueDatePresetIndex >= 0 && root.dueDatePresetIndex < presetsDueLenQA) {
+            root.selectedDueDate = root.dueDatePresets[root.dueDatePresetIndex].value
+            root.showDueDateOptions = false
+            root.focusSection = "options"
+          } else if (root.dueDatePresetIndex === presetsDueLenQA) {
+            if (datePicker) datePicker.open(root.selectedDueDate)
+          } else if (root.dueDatePresetIndex === presetsDueLenQA + 1) {
+            root.selectedDueDate = ""
+            root.showDueDateOptions = false
+            root.focusSection = "options"
+          }
+        }
+      } else if (root.focusSection === "reminders") {
+        var actCountQA = TodoStore.isList(root.selectedReminders) ? root.selectedReminders.length : (root.selectedReminder ? 1 : 0)
+        var presetsLenQA = root.reminderPresets ? root.reminderPresets.length : 0
+        if (actCountQA > 0 && root.reminderPresetIndex < actCountQA) {
+          var selIso = (root.selectedReminders && root.selectedReminders[root.reminderPresetIndex]) ? root.selectedReminders[root.reminderPresetIndex] : root.selectedReminder
+          if (reminderPicker) reminderPicker.open(selIso)
+        } else if (root.reminderPresetIndex >= actCountQA && root.reminderPresetIndex < actCountQA + presetsLenQA) {
+          var pIdxQA = root.reminderPresetIndex - actCountQA
+          var freshValQA = (typeof TodoStore.computePresetReminder === "function")
+            ? TodoStore.computePresetReminder(pIdxQA)
+            : root.reminderPresets[pIdxQA].value
+          var nextListQA = root.copyList(root.selectedReminders)
+          nextListQA.push(freshValQA)
+          root.selectedReminders = nextListQA
+          root.selectedReminder = nextListQA[0] || ""
+        } else if (root.reminderPresetIndex === actCountQA + presetsLenQA) {
+          if (reminderPicker) reminderPicker.open("")
+        } else {
+          root.selectedReminders = []
+          root.selectedReminder = ""
+          root.showReminderOptions = false
+          root.focusSection = "options"
+        }
+      } else if (root.focusSection === "profiles") {
+        if (root.profileChipIndex === -1) {
+          root.showProfileSearchBox = !root.showProfileSearchBox
+        }
+      } else if (root.focusSection === "actions") {
+        if (root.actionIndex === 0) root.dismiss()
+        else root.submit()
+      } else {
+        root.submit()
+      }
+      return
+    }
+
+    if (event.key === Qt.Key_I || event.key === Qt.Key_A || (event.text === "i" || event.text === "a")) {
+      event.accepted = true
+      if (root.focusSection === "notes" && root.showNote && descNotesArea) {
+        descNotesArea.forceActiveFocus()
+      } else {
+        root.focusSection = "title"
+        taskInput.forceActiveFocus()
+      }
+      return
+    }
+
+    if (event.text === "e" && root.focusSection === "notes" && root.showNote && descNotesArea) {
+      event.accepted = true
+      descNotesArea.forceActiveFocus()
+      return
+    }
+
+    // Typing any printable character automatically directs to notes (if focused) or task title!
+    if (event.text && event.text.length === 1 && !event.modifiers) {
+      event.accepted = true
+      if (root.focusSection === "notes" && root.showNote && descNotesArea) {
+        descNotesArea.forceActiveFocus()
+        if (descNotesArea.textArea) {
+          descNotesArea.textArea.insert(descNotesArea.textArea.cursorPosition, event.text)
+        }
+      } else {
+        root.focusSection = "title"
+        taskInput.forceActiveFocus()
+        taskInput.text += event.text
+        taskInput.cursorPosition = taskInput.text.length
+      }
+    }
+  }
+
   function clearDraft() {
     closeAutocomplete()
+    showTitleError = false
     draftTitle = ""
     draftDescription = ""
     draftProfile = ""
+    profileManuallySelected = false
+    draftDueDate = ""
     draftReminder = ""
+    draftReminders = []
+    editTags = []
+    tagChipIndex = -1
+    showTagSearchBox = false
+    dueDatePresetIndex = 0
+    reminderPresetIndex = 0
     detectedContext = null
     attachLocation = false
     taskInput.text = ""
     if (descNotesArea) {
       descNotesArea.text = ""
       if (descNotesArea.textArea) descNotesArea.textArea.text = ""
+      descNotesArea.releaseFocus()
     }
     showNote = false
+    showDueDateOptions = false
+    selectedDueDate = ""
     showReminderOptions = false
     selectedReminder = ""
+    selectedReminders = []
     refreshReminderPresets()
-    baseProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext)
+    baseProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext, root.archiveStore)
     selectedProfile = baseProfile
     focusSection = "title"
     optionIndex = 0
     actionIndex = 1
-    profileChipIndex = 0
+    var clearedProfs = TodoStore.getSortedProfiles(root.store, false, root.selectedProfile)
+    var clearedIdx = clearedProfs ? clearedProfs.indexOf(root.selectedProfile) : -1
+    profileChipIndex = clearedIdx >= 0 ? clearedIdx : 0
     showProfileSearchBox = false
     if (quickAddProfileSelector && typeof quickAddProfileSelector.resetScroll === "function") {
       quickAddProfileSelector.resetScroll()
     }
+    if (root.opened) {
+      taskInput.forceActiveFocus()
+    }
     Qt.callLater(function() {
+      if (!root.opened) return
       root.ensureProfileVisible(root.selectedProfile)
       taskInput.forceActiveFocus()
     })
@@ -351,7 +722,7 @@ Item {
 
     var targetId = (payload && (payload.taskId !== undefined ? payload.taskId : (payload.mode === "edit" ? payload.id : null)))
     var targetTask = null
-    if (targetId !== null && targetId !== undefined && root.store && Array.isArray(root.store.todos)) {
+    if (targetId !== null && targetId !== undefined && root.store && TodoStore.isList(root.store.todos)) {
       for (var i = 0; i < root.store.todos.length; i++) {
         if (String(root.store.todos[i].id) === String(targetId)) {
           targetTask = root.store.todos[i]
@@ -363,7 +734,7 @@ Item {
     if (targetTask) {
       root.editingTaskId = targetTask.id
       root.editingTask = targetTask
-      root.editTags = Array.isArray(targetTask.tags) ? targetTask.tags.slice() : []
+      root.editTags = root.copyList(targetTask.tags)
       taskInput.text = targetTask.title || ""
       root.baseProfile = targetTask.profile || "personal"
       root.selectedProfile = root.baseProfile
@@ -385,15 +756,36 @@ Item {
           if (descNotesArea.textArea) descNotesArea.textArea.text = ""
         }
       }
-      if (targetTask.reminder) {
+      if (targetTask.dueDate) {
+        root.selectedDueDate = targetTask.dueDate
+        root.showDueDateOptions = true
+      } else {
+        root.selectedDueDate = ""
+        root.showDueDateOptions = false
+      }
+      if (TodoStore.isList(targetTask.reminders) && targetTask.reminders.length > 0) {
+        var mappedRems = []
+        for (var rmIdx = 0; rmIdx < targetTask.reminders.length; rmIdx++) {
+          var rmItem = targetTask.reminders[rmIdx]
+          mappedRems.push((rmItem && rmItem.time) ? rmItem.time : String(rmItem))
+        }
+        root.selectedReminders = mappedRems
+        root.selectedReminder = root.selectedReminders[0] || ""
+        root.showReminderOptions = true
+      } else if (targetTask.reminder) {
+        root.selectedReminders = [targetTask.reminder]
         root.selectedReminder = targetTask.reminder
         root.showReminderOptions = true
       } else {
+        root.selectedReminders = []
         root.selectedReminder = ""
         root.showReminderOptions = false
       }
       if (targetTask.location) {
         root.detectedContext = targetTask.location
+        root.attachLocation = true
+      } else if (targetTask.repo) {
+        root.detectedContext = { repo: targetTask.repo, subpath: null, localPath: null }
         root.attachLocation = true
       } else {
         root.detectedContext = null
@@ -416,22 +808,40 @@ Item {
       if (root.draftDescription) {
         root.showNote = true
         Qt.callLater(function() {
-          if (descNotesArea) {
+          if (root.opened && !root.isEditMode && root.draftDescription && descNotesArea) {
             descNotesArea.text = root.draftDescription
             if (descNotesArea.textArea) descNotesArea.textArea.text = root.draftDescription
           }
         })
       }
       if (root.draftProfile) {
+        root.profileManuallySelected = true
         root.baseProfile = root.draftProfile
         root.selectedProfile = root.draftProfile
       } else {
-        root.baseProfile = TodoStore.resolveDefaultProfile(root.store, null)
+        root.profileManuallySelected = false
+        root.baseProfile = TodoStore.resolveDefaultProfile(root.store, null, root.archiveStore)
         root.selectedProfile = root.baseProfile
       }
-      if (root.draftReminder) {
+      if (root.draftDueDate) {
+        root.selectedDueDate = root.draftDueDate
+        root.showDueDateOptions = true
+      } else {
+        root.selectedDueDate = ""
+        root.showDueDateOptions = false
+      }
+      if (root.draftReminders && root.draftReminders.length > 0) {
+        root.selectedReminders = root.draftReminders.slice()
+        root.selectedReminder = root.selectedReminders[0] || ""
+        root.showReminderOptions = true
+      } else if (root.draftReminder) {
+        root.selectedReminders = [root.draftReminder]
         root.selectedReminder = root.draftReminder
         root.showReminderOptions = true
+      } else {
+        root.selectedReminders = []
+        root.selectedReminder = ""
+        root.showReminderOptions = false
       }
     } else {
       taskInput.text = ""
@@ -440,11 +850,14 @@ Item {
         if (descNotesArea.textArea) descNotesArea.textArea.text = ""
       }
       showNote = false
+      showDueDateOptions = false
+      selectedDueDate = ""
       showReminderOptions = false
       selectedReminder = ""
       root.detectedContext = null
       root.attachLocation = false
-      root.baseProfile = TodoStore.resolveDefaultProfile(root.store, null)
+      root.profileManuallySelected = false
+      root.baseProfile = TodoStore.resolveDefaultProfile(root.store, null, root.archiveStore)
       root.selectedProfile = root.baseProfile
     }
     var addProfs = TodoStore.getSortedProfiles(root.store, false, root.selectedProfile)
@@ -499,7 +912,7 @@ Item {
   }
 
   onSelectedProfileChanged: {
-    if (root.opened && !root.isEditMode) {
+    if (root.opened && !root.isEditMode && root.profileManuallySelected) {
       root.draftProfile = root.selectedProfile
     }
     var profs = TodoStore.getSortedProfiles(root.store, false, root.selectedProfile)
@@ -510,9 +923,28 @@ Item {
     Qt.callLater(function() { root.ensureProfileVisible(root.selectedProfile) })
   }
 
+  onSelectedDueDateChanged: {
+    if (root.opened && !root.isEditMode) {
+      root.draftDueDate = root.selectedDueDate
+    }
+  }
+
+  onShowDueDateOptionsChanged: {
+    if (root.showDueDateOptions) {
+      root.refreshReminderPresets()
+    }
+  }
+
   onSelectedReminderChanged: {
     if (root.opened && !root.isEditMode) {
       root.draftReminder = root.selectedReminder
+    }
+  }
+
+  onSelectedRemindersChanged: {
+    if (root.opened && !root.isEditMode) {
+      root.draftReminders = root.copyList(root.selectedReminders)
+      root.draftReminder = root.draftReminders.length > 0 ? root.draftReminders[0] : ""
     }
   }
 
@@ -542,7 +974,9 @@ Item {
 
     var rawText = taskInput.text.trim()
     var desc = (showNote && descNotesArea) ? descNotesArea.text.trim() : ""
-    var rem = selectedReminder || null
+    var rem = (root.selectedReminders && root.selectedReminders.length > 0)
+      ? root.selectedReminders
+      : (selectedReminder || null)
     var loc = (root.attachLocation && root.detectedContext) ? root.detectedContext : null
 
     if (root.isEditMode && root.editingTaskId) {
@@ -559,13 +993,20 @@ Item {
           if (pt && mergedTags.indexOf(pt) === -1) mergedTags.push(pt)
         }
       }
+      var finalRepo = (parsed && parsed.repo) ? parsed.repo : (loc && loc.repo ? loc.repo : null)
+      if (loc && finalRepo && !loc.repo) {
+        loc.repo = finalRepo
+      }
       var newStore = TodoStore.updateTodo(root.store, root.editingTaskId, {
         title: finalTitle,
         description: desc,
         profile: finalProfile,
         tags: mergedTags,
-        reminder: rem,
-        location: loc
+        dueDate: root.selectedDueDate || null,
+        reminders: (root.selectedReminders && root.selectedReminders.length > 0) ? root.selectedReminders : (rem ? [rem] : []),
+        reminder: (root.selectedReminders && root.selectedReminders.length > 0) ? root.selectedReminders[0] : (selectedReminder || null),
+        location: loc,
+        repo: finalRepo
       })
       root.store = newStore
       todoFile.setText(JSON.stringify(newStore, null, 2) + "\n")
@@ -576,7 +1017,9 @@ Item {
       return
     }
 
-    var newStore = TodoStore.addTodo(root.store, rawText, desc, root.selectedProfile, rem, loc)
+    var newStore = (root.selectedDueDate)
+      ? TodoStore.addTodo(root.store, rawText, desc, root.selectedProfile, rem, loc, null, root.selectedDueDate)
+      : TodoStore.addTodo(root.store, rawText, desc, root.selectedProfile, rem, loc)
     root.store = newStore
     todoFile.setText(JSON.stringify(newStore, null, 2) + "\n")
     root.clearDraft()
@@ -600,32 +1043,32 @@ Item {
           if (res && (res.repo || res.localPath)) {
             root.detectedContext = res
             root.attachLocation = true
-            var detectedProf = TodoStore.resolveDefaultProfile(root.store, res)
+            var detectedProf = TodoStore.resolveDefaultProfile(root.store, res, root.archiveStore)
             root.baseProfile = detectedProf
-            var parsed = TodoStore.parseTaskInput(taskInput.text, root.baseProfile)
+            var parsed = TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
             var hasExplicit = Boolean(parsed && parsed.explicitProfile)
-            if (!hasExplicit && (!root.hasDraft || !root.draftProfile)) {
+            if (!hasExplicit && !root.profileManuallySelected) {
               root.selectedProfile = detectedProf
             }
           } else {
             root.detectedContext = null
             root.attachLocation = false
-            var defProf = TodoStore.resolveDefaultProfile(root.store, null)
+            var defProf = TodoStore.resolveDefaultProfile(root.store, null, root.archiveStore)
             root.baseProfile = defProf
-            var parsed2 = TodoStore.parseTaskInput(taskInput.text, root.baseProfile)
+            var parsed2 = TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
             var hasExplicit2 = Boolean(parsed2 && parsed2.explicitProfile)
-            if (!hasExplicit2 && (!root.hasDraft || !root.draftProfile)) {
+            if (!hasExplicit2 && !root.profileManuallySelected) {
               root.selectedProfile = defProf
             }
           }
         } catch (_e) {
           root.detectedContext = null
           root.attachLocation = false
-          var errDef = TodoStore.resolveDefaultProfile(root.store, null)
+          var errDef = TodoStore.resolveDefaultProfile(root.store, null, root.archiveStore)
           root.baseProfile = errDef
-          var parsed3 = TodoStore.parseTaskInput(taskInput.text, root.baseProfile)
+          var parsed3 = TodoStore.parseTaskInput(taskInput.text, root.baseProfile, { treatEmbeddedAsTags: true })
           var hasExplicit3 = Boolean(parsed3 && parsed3.explicitProfile)
-          if (!hasExplicit3 && (!root.hasDraft || !root.draftProfile)) {
+          if (!hasExplicit3 && !root.profileManuallySelected) {
             root.selectedProfile = errDef
           }
         }
@@ -642,7 +1085,7 @@ Item {
     onLoaded: {
       root.store = TodoStore.normalize(text())
       if (!root.opened) {
-        root.selectedProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext)
+        root.selectedProfile = TodoStore.resolveDefaultProfile(root.store, root.detectedContext, root.archiveStore)
       }
     }
     onFileChanged: reload()
@@ -701,235 +1144,7 @@ Item {
       focus: true
 
       Keys.onPressed: function(event) {
-        if ((reminderPicker && reminderPicker.isOpen) || (profileIconPicker && profileIconPicker.isOpen)) {
-          event.accepted = true
-          return
-        }
-
-        if (event.key === Qt.Key_Escape) {
-          event.accepted = true
-          root.dismiss()
-          return
-        }
-
-        if (event.key === Qt.Key_Tab) {
-          event.accepted = true
-          root.advanceSection(1)
-          return
-        }
-
-        if (event.key === Qt.Key_Backtab) {
-          event.accepted = true
-          root.advanceSection(-1)
-          return
-        }
-
-        if (event.key === Qt.Key_Down || event.text === "j") {
-          event.accepted = true
-          root.advanceSection(1)
-          return
-        }
-
-        if (event.key === Qt.Key_Up || event.text === "k") {
-          event.accepted = true
-          root.advanceSection(-1)
-          return
-        }
-
-        if (event.key === Qt.Key_Left || event.text === "h") {
-          event.accepted = true
-          if (root.focusSection === "profiles") {
-            root.cycleProfileSelection(-1)
-          } else if (root.focusSection === "tags") {
-            var tagCountL = root.activeTags ? root.activeTags.length : 0
-            if (root.tagChipIndex > -1) {
-              root.tagChipIndex--
-            } else {
-              root.tagChipIndex = tagCountL - 1
-            }
-          } else if (root.focusSection === "options") {
-            root.optionIndex = 0
-          } else if (root.focusSection === "reminders") {
-            root.cycleReminderPreset(-1)
-          } else if (root.focusSection === "actions") {
-            root.actionIndex = 0
-          }
-          return
-        }
-
-        if (event.key === Qt.Key_Right || event.text === "l") {
-          event.accepted = true
-          if (root.focusSection === "profiles") {
-            root.cycleProfileSelection(1)
-          } else if (root.focusSection === "tags") {
-            var tagCountR = root.activeTags ? root.activeTags.length : 0
-            if (root.tagChipIndex < tagCountR - 1) {
-              root.tagChipIndex++
-            } else {
-              root.tagChipIndex = -1
-            }
-          } else if (root.focusSection === "options") {
-            root.optionIndex = 1
-          } else if (root.focusSection === "reminders") {
-            root.cycleReminderPreset(1)
-          } else if (root.focusSection === "actions") {
-            root.actionIndex = 1
-          }
-          return
-        }
-
-        if (root.focusSection === "profiles") {
-          if (event.text === "/") {
-            event.accepted = true
-            root.profileChipIndex = -1
-            root.showProfileSearchBox = true
-            return
-          }
-          if (event.text === "e" || event.text === "E" || event.key === Qt.Key_E || event.text === "I") {
-            event.accepted = true
-            if (profileIconPicker && root.profileChipIndex >= 0) {
-              var profs = TodoStore.getSortedProfiles(root.store, false, root.selectedProfile)
-              var target = (root.profileChipIndex < profs.length) ? profs[root.profileChipIndex] : root.selectedProfile
-              profileIconPicker.open(target, TodoStore.getProfileGlyph(target, root.store))
-            }
-            return
-          }
-        }
-
-        if (root.focusSection === "tags") {
-          if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace || event.text === "x" || event.text === "X" || event.key === Qt.Key_X) {
-            event.accepted = true
-            if (root.tagChipIndex >= 0 && root.activeTags && root.tagChipIndex < root.activeTags.length) {
-              root.removeEditTag(root.activeTags[root.tagChipIndex])
-            }
-            return
-          }
-          if (event.text === "/") {
-            event.accepted = true
-            root.tagChipIndex = -1
-            root.showTagSearchBox = true
-            return
-          }
-        }
-
-        if (root.focusSection === "location") {
-          if (event.key === Qt.Key_Delete || event.key === Qt.Key_Backspace || event.text === "x" || event.text === "X" || event.key === Qt.Key_X) {
-            event.accepted = true
-            root.attachLocation = false
-            root.advanceSection(1)
-            return
-          }
-        }
-
-        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-          event.accepted = true
-          if (root.focusSection === "tags") {
-            if (root.tagChipIndex === -1) {
-              root.showTagSearchBox = !root.showTagSearchBox
-            } else if (root.tagChipIndex >= 0 && root.activeTags && root.tagChipIndex < root.activeTags.length) {
-              root.removeEditTag(root.activeTags[root.tagChipIndex])
-            }
-            return
-          }
-          if (root.focusSection === "location") {
-            root.attachLocation = false
-            root.advanceSection(1)
-            return
-          }
-          if (root.focusSection === "options") {
-            if (root.optionIndex === 0) {
-              root.showNote = !root.showNote
-              if (root.showNote) {
-                root.focusSection = "notes"
-                Qt.callLater(function() { if (descNotesArea) descNotesArea.forceActiveFocus() })
-              }
-            } else {
-              root.showReminderOptions = !root.showReminderOptions
-              if (root.showReminderOptions) {
-                root.focusSection = "reminders"
-                root.reminderPresetIndex = 0
-              }
-            }
-          } else if (root.focusSection === "notes") {
-            if (descNotesArea) descNotesArea.forceActiveFocus()
-          } else if (root.focusSection === "reminders") {
-            var isCustomSelQA = Boolean(root.selectedReminder && (!root.reminderPresets || !root.reminderPresets.some(function(p) { return p && p.value === root.selectedReminder; })))
-            var presetsLenQA = root.reminderPresets ? root.reminderPresets.length : 0
-            if (isCustomSelQA) {
-              if (root.reminderPresetIndex === 0) {
-                if (reminderPicker) reminderPicker.open(root.selectedReminder)
-              } else if (root.reminderPresetIndex >= 1 && root.reminderPresetIndex <= presetsLenQA) {
-                var pIdxQA = root.reminderPresetIndex - 1
-                root.selectedReminder = (typeof TodoStore.computePresetReminder === "function")
-                  ? TodoStore.computePresetReminder(pIdxQA)
-                  : root.reminderPresets[pIdxQA].value
-                root.showReminderOptions = false
-                root.focusSection = "options"
-              } else {
-                root.selectedReminder = ""
-                root.showReminderOptions = false
-                root.focusSection = "options"
-              }
-            } else {
-              if (root.reminderPresetIndex < presetsLenQA) {
-                root.selectedReminder = (typeof TodoStore.computePresetReminder === "function")
-                  ? TodoStore.computePresetReminder(root.reminderPresetIndex)
-                  : root.reminderPresets[root.reminderPresetIndex].value
-                root.showReminderOptions = false
-                root.focusSection = "options"
-              } else if (root.reminderPresetIndex === presetsLenQA) {
-                if (reminderPicker) reminderPicker.open(root.selectedReminder)
-              } else {
-                root.selectedReminder = ""
-                root.showReminderOptions = false
-                root.focusSection = "options"
-              }
-            }
-          } else if (root.focusSection === "profiles") {
-            if (root.profileChipIndex === -1) {
-              root.showProfileSearchBox = !root.showProfileSearchBox
-            }
-          } else if (root.focusSection === "actions") {
-            if (root.actionIndex === 0) root.dismiss()
-            else root.submit()
-          } else {
-            root.submit()
-          }
-          return
-        }
-
-        if (event.key === Qt.Key_I || event.key === Qt.Key_A || (event.text === "i" || event.text === "a")) {
-          event.accepted = true
-          if (root.focusSection === "notes" && root.showNote && descNotesArea) {
-            descNotesArea.forceActiveFocus()
-          } else {
-            root.focusSection = "title"
-            taskInput.forceActiveFocus()
-          }
-          return
-        }
-
-        if (event.text === "e" && root.focusSection === "notes" && root.showNote && descNotesArea) {
-          event.accepted = true
-          descNotesArea.forceActiveFocus()
-          return
-        }
-
-        // Typing any printable character automatically directs to notes (if focused) or task title!
-        if (event.text && event.text.length === 1 && !event.modifiers) {
-          event.accepted = true
-          if (root.focusSection === "notes" && root.showNote && descNotesArea) {
-            descNotesArea.forceActiveFocus()
-            if (descNotesArea.textArea) {
-              descNotesArea.textArea.insert(descNotesArea.textArea.cursorPosition, event.text)
-            }
-          } else {
-            root.focusSection = "title"
-            taskInput.forceActiveFocus()
-            taskInput.text += event.text
-            taskInput.cursorPosition = taskInput.text.length
-          }
-        }
+        root.handleCardKeyPress(event)
       }
 
       MouseArea {
@@ -982,13 +1197,23 @@ Item {
           topPadding: Style.space(8)
           bottomPadding: Style.space(8)
           background: BorderSurface {
+            id: taskInputBg
             readonly property bool isNavFocused: (root.focusSection === "title") && !taskInput.activeFocus
             readonly property bool hasError: root.showTitleError || (taskInput.text.trim().length > 0 && !root.hasValidTitle)
+            readonly property color errorColor: Color.urgent || "#d20f39"
             color: taskInput.activeFocus
-              ? Util.alpha(hasError ? (Color.urgent || "#d20f39") : Color.accent, 0.08)
-              : Style.controlFill(false, taskInput.hovered, Color.foreground, Color.accent)
+              ? Util.alpha(hasError ? errorColor : Color.accent, hasError ? 0.10 : 0.08)
+              : (hasError
+                  ? Util.alpha(errorColor, (isNavFocused && taskInput.hovered) ? 0.10 : (taskInput.hovered ? 0.08 : (isNavFocused ? 0.06 : 0.03)))
+                  : Style.controlFill(false, taskInput.hovered, Color.foreground, Color.accent))
             borderSpec: hasError
-              ? Border.flat(Color.urgent || "#d20f39", taskInput.activeFocus ? 2 : 1)
+              ? (taskInput.activeFocus
+                  ? Border.flat(errorColor, 2)
+                  : (isNavFocused
+                      ? Border.flat(Color.accent, 1)
+                      : (taskInput.hovered
+                          ? Border.flat(errorColor, 1)
+                          : Border.flat(Util.alpha(errorColor, 0.5), 1))))
               : (taskInput.activeFocus
                   ? Border.flat(Color.accent, 2)
                   : (isNavFocused
@@ -1070,16 +1295,13 @@ Item {
             event.accepted = true
             root.submit()
           }
+          Keys.priority: Keys.BeforeItem
           Keys.onPressed: function(event) {
-            if ((event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) && (event.modifiers & Qt.ControlModifier)) {
-              if (root.hasDraft) {
-                root.clearDraft()
-                event.accepted = true
-              }
-            }
+            root.handleTitleKeyPress(event)
           }
           onActiveFocusChanged: {
             if (activeFocus) {
+              root.focusSection = "title"
               root.checkAutocompleteAtCursor()
             } else {
               root.closeAutocomplete()
@@ -1283,7 +1505,7 @@ Item {
         // Draft notice banner when a saved draft is active
         Row {
           width: parent.width
-          visible: root.hasDraft
+          visible: !root.isEditMode && root.hasDraft
           spacing: Style.space(6)
 
           Text {
@@ -1330,7 +1552,7 @@ Item {
         }
 
 
-        // Option Toggles (Note & Reminder)
+        // Option Toggles (Note, Due Date, Reminder)
         Row {
           width: parent.width
           spacing: Style.space(8)
@@ -1356,15 +1578,18 @@ Item {
               if (root.showNote) {
                 root.focusSection = "notes"
                 Qt.callLater(function() { descNotesArea.forceActiveFocus() })
+              } else {
+                if (root.focusSection === "notes") root.focusSection = "options"
+                root.applySectionFocus()
               }
             }
           }
 
           Button {
-            id: reminderBtn
-            readonly property bool isActive: Boolean(root.selectedReminder)
-            iconText: "󰥔"
-            text: root.selectedReminder ? TodoStore.formatReminder(root.selectedReminder) : "Set Reminder"
+            id: dueDateBtn
+            readonly property bool isActive: Boolean(root.selectedDueDate)
+            iconText: "󰃭"
+            text: root.selectedDueDate ? ("Due: " + TodoStore.formatDueDate(root.selectedDueDate)) : "Set Due Date"
             bordered: true
             fontSize: Style.font.caption
             fontFamily: Style.font.family
@@ -1377,11 +1602,50 @@ Item {
             scale: hasCursor ? 1.05 : 1.0
             Behavior on scale { NumberAnimation { duration: 80 } }
             onClicked: {
+              root.showDueDateOptions = !root.showDueDateOptions
+              if (root.showDueDateOptions) {
+                root.focusSection = "dueDate"
+                root.dueDatePresetIndex = 0
+              } else if (root.focusSection === "dueDate") {
+                root.focusSection = "options"
+              }
+              root.applySectionFocus()
+            }
+          }
+
+          Button {
+            id: reminderBtn
+            readonly property bool isActive: Boolean((root.selectedReminders && root.selectedReminders.length > 0) || root.selectedReminder)
+            iconText: "󰥔"
+            text: {
+              if (root.selectedReminders && root.selectedReminders.length > 0) {
+                if (root.selectedReminders.length === 1) {
+                  return "Remind: " + TodoStore.formatReminder(root.selectedReminders[0])
+                }
+                return "Remind: " + TodoStore.formatReminder(root.selectedReminders[0]) + " (+" + (root.selectedReminders.length - 1) + ")"
+              }
+              return root.selectedReminder ? ("Remind: " + TodoStore.formatReminder(root.selectedReminder)) : "Set Reminder"
+            }
+            bordered: true
+            fontSize: Style.font.caption
+            fontFamily: Style.font.family
+            hasCursor: (root.focusSection === "options") && (root.optionIndex === 2)
+            foreground: (hasCursor || isActive) ? Color.accent : (Color.menu.text || Color.foreground)
+            background: isActive ? Util.alpha(Color.accent, 0.12) : "transparent"
+            borderSpec: hasCursor
+              ? Border.flat(Color.accent, 2)
+              : (isActive ? Border.flat(Color.accent, 1) : Border.controlSpec("normal", Color.foreground, Color.accent))
+            scale: hasCursor ? 1.05 : 1.0
+            Behavior on scale { NumberAnimation { duration: 80 } }
+            onClicked: {
               root.showReminderOptions = !root.showReminderOptions
               if (root.showReminderOptions) {
                 root.focusSection = "reminders"
                 root.reminderPresetIndex = 0
+              } else if (root.focusSection === "reminders") {
+                root.focusSection = "options"
               }
+              root.applySectionFocus()
             }
           }
         }
@@ -1397,6 +1661,17 @@ Item {
             width: parent.width
             placeholderText: "Add note / description (Shift+Enter for newline)..."
             isNavFocused: (root.focusSection === "notes") && !editorActiveFocus
+            interceptClearShortcut: !root.isEditMode && !root.hasSubModalOpen
+            onEditorActiveFocusChanged: {
+              if (editorActiveFocus) {
+                root.focusSection = "notes"
+              }
+            }
+            onClearShortcutPressed: {
+              if (root.canClearDraft) {
+                root.clearDraft()
+              }
+            }
             onSubmitted: root.submit()
             onEscapePressed: {
               taskInput.focus = false
@@ -1421,41 +1696,126 @@ Item {
                 }
               }
             }
-            Keys.onPressed: function(event) {
-              if ((event.key === Qt.Key_Backspace || event.key === Qt.Key_Delete) && (event.modifiers & Qt.ControlModifier)) {
-                if (root.hasDraft) {
-                  root.clearDraft()
-                  event.accepted = true
-                }
-              }
+          }
+        }
+
+        // Expandable Due Date Presets
+        Item {
+          id: quickAddDueDateRow
+          width: parent.width
+          implicitHeight: Style.space(26)
+          visible: root.showDueDateOptions
+
+          Row {
+            id: qaDueDateLabelRow
+            width: Style.space(66)
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.topMargin: (Style.space(22) - implicitHeight) / 2
+            spacing: Style.space(4)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: "󰃭 Due:"
+              color: (root.focusSection === "dueDate") ? Color.accent : Color.muted
+              font.family: Style.font.family
+              font.pixelSize: Style.space(9.5)
+              font.bold: root.focusSection === "dueDate"
+            }
+          }
+
+          Ui.ReminderPills {
+            anchors.left: qaDueDateLabelRow.right
+            anchors.leftMargin: Style.space(4)
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            iconText: "󰃭"
+            fadeColor: Color.menu.background
+            presets: root.dueDatePresets
+            formatSelected: TodoStore.formatDueDate
+            selectedValue: root.selectedDueDate
+            hasReminder: Boolean(root.selectedDueDate)
+            focusedIndex: root.dueDatePresetIndex
+            isNavFocused: root.focusSection === "dueDate"
+            onReminderSelected: function(val, idx) {
+              root.selectedDueDate = val
+              root.showDueDateOptions = false
+              root.focusSection = "options"
+            }
+            onCustomSelected: function(idx) {
+              if (datePicker) datePicker.open(root.selectedDueDate)
+            }
+            onClearSelected: function(idx) {
+              root.selectedDueDate = ""
+              root.showDueDateOptions = false
+              root.focusSection = "options"
             }
           }
         }
 
         // Expandable Reminder Presets
-        Column {
+        Item {
+          id: quickAddReminderRow
           width: parent.width
+          implicitHeight: Style.space(26)
           visible: root.showReminderOptions
-          spacing: Style.space(6)
+
+          Row {
+            id: qaReminderLabelRow
+            width: Style.space(66)
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.topMargin: (Style.space(22) - implicitHeight) / 2
+            spacing: Style.space(4)
+
+            Text {
+              anchors.verticalCenter: parent.verticalCenter
+              text: (root.selectedReminders && root.selectedReminders.length > 1) ? "󰥔 Reminders:" : "󰥔 Reminder:"
+              color: (root.focusSection === "reminders") ? Color.accent : Color.muted
+              font.family: Style.font.family
+              font.pixelSize: Style.space(9.5)
+              font.bold: root.focusSection === "reminders"
+            }
+          }
 
           Ui.ReminderPills {
-            width: parent.width
+            anchors.left: qaReminderLabelRow.right
+            anchors.leftMargin: Style.space(4)
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.bottom: parent.bottom
+            iconText: "󰥔"
+            fadeColor: Color.menu.background
             presets: root.reminderPresets
+            reminders: root.copyList(root.selectedReminders).map(function(t, i) { return { id: String(i), time: t }; })
             selectedValue: root.selectedReminder
-            hasReminder: Boolean(root.selectedReminder)
+            hasReminder: Boolean((root.selectedReminders && root.selectedReminders.length > 0) || root.selectedReminder)
             focusedIndex: root.reminderPresetIndex
             isNavFocused: root.focusSection === "reminders"
-            onReminderSelected: function(val, idx) {
-              root.selectedReminder = (typeof TodoStore.computePresetReminder === "function")
-                ? TodoStore.computePresetReminder(idx)
+            onReminderSelected: function(val, idx, pIdx) {
+              var freshVal = (typeof TodoStore !== "undefined" && typeof TodoStore.computePresetReminder === "function" && typeof pIdx === "number")
+                ? TodoStore.computePresetReminder(pIdx)
                 : val
-              root.showReminderOptions = false
-              root.focusSection = "options"
+              var nextList = root.copyList(root.selectedReminders)
+              nextList.push(freshVal)
+              root.selectedReminders = nextList
+              root.selectedReminder = nextList[0] || ""
             }
             onCustomSelected: function(idx) {
-              if (reminderPicker) reminderPicker.open(root.selectedReminder)
+              if (reminderPicker) reminderPicker.open("")
+            }
+            onRemoveReminderRequested: function(remId, idx) {
+              var nextList = root.copyList(root.selectedReminders)
+              var rIdx = Number(remId)
+              if (!isNaN(rIdx) && rIdx >= 0 && rIdx < nextList.length) {
+                nextList.splice(rIdx, 1)
+                root.selectedReminders = nextList
+                root.selectedReminder = nextList[0] || ""
+              }
             }
             onClearSelected: function(idx) {
+              root.selectedReminders = []
               root.selectedReminder = ""
               root.showReminderOptions = false
               root.focusSection = "options"
@@ -1476,6 +1836,7 @@ Item {
 
             Row {
               id: quickAddProfileLabelRow
+              width: Style.space(66)
               anchors.left: parent.left
               anchors.top: parent.top
               anchors.topMargin: (Style.space(22) - implicitHeight) / 2
@@ -1563,6 +1924,7 @@ Item {
                 : -1
               isNavFocused: (root.focusSection === "profiles") && (root.profileChipIndex >= 0)
               onProfileSelected: function(name, idx) {
+                root.profileManuallySelected = true
                 root.baseProfile = name
                 root.selectedProfile = name
                 root.profileChipIndex = idx
@@ -1594,6 +1956,7 @@ Item {
             store: root.store
             currentProfile: root.selectedProfile
             onProfileSelected: function(prof) {
+              root.profileManuallySelected = true
               root.baseProfile = prof
               root.selectedProfile = prof
               root.showProfileSearchBox = false
@@ -1880,16 +2243,40 @@ Item {
       }
     }
 
+    Ui.DatePicker {
+      id: datePicker
+      anchors.fill: parent
+      onDateConfirmed: function(iso) {
+        root.selectedDueDate = iso
+        root.showDueDateOptions = false
+        root.focusSection = "options"
+        card.forceActiveFocus()
+      }
+      onDateCleared: function() {
+        root.selectedDueDate = ""
+        root.showDueDateOptions = false
+        root.focusSection = "options"
+        card.forceActiveFocus()
+      }
+      onCloseRequested: {
+        card.forceActiveFocus()
+      }
+    }
+
     Ui.ReminderPicker {
       id: reminderPicker
       anchors.fill: parent
       onReminderConfirmed: function(iso) {
-        root.selectedReminder = iso
-        root.showReminderOptions = false
-        root.focusSection = "options"
+        var nextList = root.copyList(root.selectedReminders)
+        nextList.push(iso)
+        root.selectedReminders = nextList
+        root.selectedReminder = nextList[0] || ""
+        root.showReminderOptions = true
+        root.focusSection = "reminders"
         card.forceActiveFocus()
       }
       onReminderCleared: function() {
+        root.selectedReminders = []
         root.selectedReminder = ""
         root.showReminderOptions = false
         root.focusSection = "options"

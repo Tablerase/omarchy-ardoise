@@ -18,14 +18,23 @@ render_single_theme() {
   preview_dir=$(mktemp -d /tmp/ardoise-preview.XXXXXX)
   trap 'rm -rf -- "$preview_dir"' RETURN
 
-  mkdir -p "$target_out" "$target_out/screenshots"
+  mkdir -p "$target_out" "$target_out/screenshots" "$preview_dir/runtime"
+  chmod 700 "$preview_dir/runtime"
 
   ln -s "${OMARCHY_PATH:-/usr/share/omarchy}/shell/Commons" "$preview_dir/Commons"
   ln -s "${OMARCHY_PATH:-/usr/share/omarchy}/shell/Ui" "$preview_dir/Ui"
   ln -s "$repo_dir" "$preview_dir/plugin"
   cp "$repo_dir/tools/preview.qml" "$preview_dir/shell.qml"
 
-  local env_cmd=(env "ARDOISE_PREVIEW_OUT=$target_out" "QT_QPA_PLATFORM=offscreen")
+  local env_cmd=(
+    env
+    "ARDOISE_PREVIEW_OUT=$target_out"
+    "QT_QPA_PLATFORM=offscreen"
+    "QT_QPA_PLATFORMTHEME="
+    "WAYLAND_DISPLAY="
+    "DISPLAY="
+    "XDG_RUNTIME_DIR=$preview_dir/runtime"
+  )
 
   if [[ -n "$target_theme" && -d "/usr/share/omarchy/themes/$target_theme" ]]; then
     local fake_home="$preview_dir/home"
@@ -38,7 +47,7 @@ render_single_theme() {
     echo "Rendering Ardoise preview offscreen with Quickshell (current system theme)..."
   fi
 
-  "${env_cmd[@]}" timeout 15s quickshell -p "$preview_dir" --no-color >/dev/null 2>&1 || true
+  "${env_cmd[@]}" timeout 20s quickshell -p "$preview_dir" --no-color >/dev/null 2>&1 || true
 
   local files=(
     "preview.png"

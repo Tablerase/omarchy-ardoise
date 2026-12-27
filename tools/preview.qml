@@ -1,3 +1,4 @@
+//@ pragma OmarchyLoadPatch
 // =============================================================================
 // preview.qml
 //
@@ -35,6 +36,11 @@ ShellRoot {
                 profile: "work",
                 repo: "omarchy-ardoise",
                 tags: ["ui", "parser"],
+                dueDate: (function() { var d = new Date(); d.setDate(d.getDate() + 1); d.setHours(23, 59, 0, 0); return d.toISOString(); })(),
+                reminders: [
+                    { id: "rem_1_0", time: new Date(Date.now() + 2 * 3600000).toISOString(), notified: false },
+                    { id: "rem_1_1", time: (function() { var d = new Date(); d.setDate(d.getDate() + 1); d.setHours(9, 0, 0, 0); return d.toISOString(); })(), notified: false }
+                ],
                 reminder: new Date(Date.now() + 2 * 3600000).toISOString(),
                 location: { repo: "tablerase/omarchy-ardoise", localPath: "~/Work/tries/omarchy-ardoise" },
                 createdAt: 1726930000000
@@ -47,7 +53,11 @@ ShellRoot {
                 profile: "work",
                 repo: "omarchy-ardoise",
                 tags: ["git", "search"],
-                reminder: new Date(Date.now() + 86400000).toISOString(),
+                dueDate: (function() { var d = new Date(); d.setDate(d.getDate() + 2); d.setHours(23, 59, 0, 0); return d.toISOString(); })(),
+                reminders: [
+                    { id: "rem_2_0", time: (function() { var d = new Date(); d.setDate(d.getDate() + 1); d.setHours(14, 0, 0, 0); return d.toISOString(); })(), notified: false }
+                ],
+                reminder: (function() { var d = new Date(); d.setDate(d.getDate() + 1); d.setHours(14, 0, 0, 0); return d.toISOString(); })(),
                 location: { repo: "tablerase/omarchy-ardoise", localPath: "~/Work/tries/omarchy-ardoise" },
                 createdAt: 1726931000000
             },
@@ -58,6 +68,8 @@ ShellRoot {
                 done: false,
                 profile: "personal",
                 tags: ["errands"],
+                dueDate: null,
+                reminders: [],
                 reminder: null,
                 createdAt: 1726932000000
             },
@@ -68,6 +80,8 @@ ShellRoot {
                 done: true,
                 profile: "work",
                 tags: ["lua"],
+                dueDate: null,
+                reminders: [],
                 reminder: null,
                 completedAt: Date.now() - 7200000,
                 createdAt: 1726920000000
@@ -95,21 +109,29 @@ ShellRoot {
             readonly property color separatorColor: isLight ? Util.alpha(Color.foreground, 0.12) : "#1e293b"
 
             Canvas {
+                id: bgCanvas
                 anchors.fill: parent
                 onPaint: {
                     var ctx = getContext("2d");
                     var g = ctx.createRadialGradient(1140, 450, 40, 1140, 450, 960);
+                    var bg = Color.background || Qt.rgba(0.94, 0.95, 0.97, 1.0);
+                    var acc = Color.accent || Qt.rgba(0.12, 0.40, 0.96, 1.0);
                     if (artwork.isLight) {
-                        g.addColorStop(0, Qt.tint(Color.background, Util.alpha(Color.accent, 0.12)).toString());
-                        g.addColorStop(0.5, Color.background.toString());
-                        g.addColorStop(1, Qt.darker(Color.background, 1.08).toString());
+                        g.addColorStop(0, Qt.tint(bg, Util.alpha(acc, 0.12)).toString());
+                        g.addColorStop(0.5, bg.toString());
+                        g.addColorStop(1, Qt.darker(bg, 1.08).toString());
                     } else {
-                        g.addColorStop(0, Qt.tint(Color.background, Util.alpha(Color.accent, 0.25)).toString());
-                        g.addColorStop(0.5, Qt.darker(Color.background, 1.25).toString());
-                        g.addColorStop(1, Qt.darker(Color.background, 1.55).toString());
+                        g.addColorStop(0, Qt.tint(bg, Util.alpha(acc, 0.25)).toString());
+                        g.addColorStop(0.5, Qt.darker(bg, 1.25).toString());
+                        g.addColorStop(1, Qt.darker(bg, 1.55).toString());
                     }
                     ctx.fillStyle = g;
                     ctx.fillRect(0, 0, width, height);
+                }
+                Connections {
+                    target: Color
+                    function onBackgroundChanged() { bgCanvas.requestPaint(); }
+                    function onAccentChanged() { bgCanvas.requestPaint(); }
                 }
             }
 
@@ -161,11 +183,11 @@ ShellRoot {
                     Repeater {
                         model: [
                             { icon: "󰌌", text: "Vim & keyboard navigation with customizable Lua bindings" },
-                            { icon: "󰥔", text: "Natural-language reminders with calendar picker & presets" },
-                            { icon: "󰅙", text: "Hold-to-confirm laser progress bar for safe deletions" },
-                            { icon: "󰊢", text: "Git-backed snapshots: automatic undo, rollback, & sync" },
-                            { icon: "󰉋", text: "Context-aware: auto-detects active workspace (Zed, VS Code, Nvim)" },
-                            { icon: "󰆍", text: "38 shell commands over omarchy-shell tablerase.ardoise" }
+                            { icon: "󰃭", text: "Due dates & multiple reminders with localized calendar picker" },
+                            { icon: "󰆴", text: "Lossless Trash & Archive browser with hold-to-confirm safety" },
+                            { icon: "󰊢", text: "Git-backed snapshots: auto-save, diff, rollback, & remote sync" },
+                            { icon: "󰉋", text: "Workspace-aware profile MRU (Zed, VS Code, Nvim, Herdr)" },
+                            { icon: "󰆍", text: "48 shell commands over omarchy-shell tablerase.ardoise" }
                         ]
                         Row {
                             required property var modelData
@@ -206,11 +228,11 @@ ShellRoot {
             // Right Side: Bar Widget & Open Panel Scene
             Item {
                 id: panelScene
-                x: 940
-                y: 38
-                width: Style.space(420)
-                height: 820
-                scale: 1.18
+                x: 960
+                y: 26
+                width: Style.space(440)
+                height: 840
+                scale: 1.04
                 transformOrigin: Item.TopLeft
 
                 // Simulated Bar Widget Readout
@@ -264,7 +286,7 @@ ShellRoot {
                 Rectangle {
                     id: panelCard
                     y: Style.space(34)
-                    width: Style.space(420)
+                    width: Style.space(440)
                     implicitHeight: previewContent.implicitHeight + Style.space(24)
                     radius: Style.cornerRadius
                     color: Color.popups.background
@@ -279,8 +301,8 @@ ShellRoot {
                         shortcutRegistered: true
                         panelShortcutRegistered: true
                         quickAddShortcutRegistered: true
-                        detectedPanelShortcut: "SUPER + ALT + T"
-                        detectedQuickAddShortcut: "SUPER + SHIFT + T"
+                        detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+                        detectedQuickAddShortcut: "SUPER + ALT + T"
                         expandedTaskId: 1
                         store: root.sampleStore
                     }
@@ -380,7 +402,17 @@ ShellRoot {
                     }
 
                     Button {
-                        text: "In 1 hour (16:30)"
+                        text: "Due: Tomorrow"
+                        iconText: "󰃭"
+                        fontSize: Style.font.caption
+                        fontFamily: Style.font.family
+                        bordered: true
+                        color: Util.alpha(Color.accent, 0.12)
+                        borderSpec: Border.flat(Color.accent, 1)
+                    }
+
+                    Button {
+                        text: "Reminders (2)"
                         iconText: "󰥔"
                         fontSize: Style.font.caption
                         fontFamily: Style.font.family
@@ -552,15 +584,15 @@ ShellRoot {
     FloatingWindow {
         id: winGit
         visible: true
-        implicitWidth: 500
+        implicitWidth: 540
         implicitHeight: 720
         color: Color.background
 
         Rectangle {
             id: gitCard
             anchors.centerIn: parent
-            width: 440
-            height: 640
+            width: 480
+            height: 648
             color: Color.popups.background
             border.color: Color.popups.border
             border.width: 2
@@ -601,17 +633,18 @@ ShellRoot {
                         }
                     ],
                     inspectedSnapshotDiff: {
-                        summary: { added: 1, deleted: 1, modified: 1, completed: 0 },
+                        hasChanges: true,
+                        summary: { added: 1, removed: 1, modified: 1, completed: 0, reopened: 0, unchanged: 0 },
                         tasks: [
-                            { id: 1, title: "Fix memory leak in parser AST traversal", profile: "work", diffStatus: "added" },
-                            { id: 2, title: "Review PR #42 git snapshot search filter", profile: "work", diffStatus: "modified" },
-                            { id: 3, title: "Legacy prototype parser cleanup", profile: "work", diffStatus: "removed", isMissingFromStore: true }
+                            { id: 1, title: "Fix memory leak in parser AST traversal", profile: "work", diffStatus: "added", isMissing: false, isArchived: false },
+                            { id: 2, title: "Review PR #42 git snapshot search filter", profile: "work", diffStatus: "modified", diffDetail: "reminder", isMissing: false, isArchived: false },
+                            { id: 3, title: "Legacy prototype parser cleanup", profile: "work", diffStatus: "removed", diffDetail: "deleted", isMissing: true, isArchived: false }
                         ]
                     },
                     inspectedSnapshotTasks: [
-                        { id: 1, title: "Fix memory leak in parser AST traversal", profile: "work", diffStatus: "added" },
-                        { id: 2, title: "Review PR #42 git snapshot search filter", profile: "work", diffStatus: "modified" },
-                        { id: 3, title: "Legacy prototype parser cleanup", profile: "work", diffStatus: "removed", isMissingFromStore: true }
+                        { id: 1, title: "Fix memory leak in parser AST traversal", profile: "work", diffStatus: "added", isMissing: false, isArchived: false },
+                        { id: 2, title: "Review PR #42 git snapshot search filter", profile: "work", diffStatus: "modified", diffDetail: "reminder", isMissing: false, isArchived: false },
+                        { id: 3, title: "Legacy prototype parser cleanup", profile: "work", diffStatus: "removed", diffDetail: "deleted", isMissing: true, isArchived: false }
                     ]
                 })
                 selectedIndex: 0
@@ -680,8 +713,48 @@ ShellRoot {
                                     completedAt: Date.now() - 3600000 * 96,
                                     description: "Standardized all return contracts across shell commands"
                                 }
+                            ],
+                            deleted: [
+                                {
+                                    id: 201,
+                                    title: "Prototype experimental sync protocol",
+                                    profile: "work",
+                                    repo: "tablerase/omarchy-ardoise",
+                                    tags: ["sync"],
+                                    deletedAt: Date.now() - 3600000 * 12,
+                                    description: "Superseded by Git snapshot auto-sync"
+                                },
+                                {
+                                    id: 202,
+                                    title: "Check weekend train schedule",
+                                    profile: "personal",
+                                    tags: ["travel"],
+                                    deletedAt: Date.now() - 3600000 * 36,
+                                    description: ""
+                                }
                             ]
                         })
+                    },
+                    getAllDeletedTasks: function() {
+                        return [
+                            {
+                                id: 201,
+                                title: "Prototype experimental sync protocol",
+                                profile: "work",
+                                repo: "tablerase/omarchy-ardoise",
+                                tags: ["sync"],
+                                deletedAt: Date.now() - 3600000 * 12,
+                                description: "Superseded by Git snapshot auto-sync"
+                            },
+                            {
+                                id: 202,
+                                title: "Check weekend train schedule",
+                                profile: "personal",
+                                tags: ["travel"],
+                                deletedAt: Date.now() - 3600000 * 36,
+                                description: ""
+                            }
+                        ]
                     }
                 })
                 selectedIndex: 0
@@ -712,8 +785,8 @@ ShellRoot {
                 isOpen: true
                 hasNewRelease: true
                 releaseNotesCollapsed: false
-                detectedPanelShortcut: "SUPER + ALT + T"
-                detectedQuickAddShortcut: "SUPER + SHIFT + T"
+                detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+                detectedQuickAddShortcut: "SUPER + ALT + T"
                 activeBindings: Logic.resolveBindings({})
             }
         }
@@ -745,8 +818,8 @@ ShellRoot {
                 shortcutRegistered: true
                 panelShortcutRegistered: true
                 quickAddShortcutRegistered: true
-                detectedPanelShortcut: "SUPER + ALT + T"
-                detectedQuickAddShortcut: "SUPER + SHIFT + T"
+                detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+                detectedQuickAddShortcut: "SUPER + ALT + T"
                 expandedTaskId: 1
                 store: root.sampleStore
                 showTaskMenu: true
@@ -786,8 +859,8 @@ ShellRoot {
                 shortcutRegistered: true
                 panelShortcutRegistered: true
                 quickAddShortcutRegistered: true
-                detectedPanelShortcut: "SUPER + ALT + T"
-                detectedQuickAddShortcut: "SUPER + SHIFT + T"
+                detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+                detectedQuickAddShortcut: "SUPER + ALT + T"
                 focusSection: "tasks"
                 cursorIndex: 0
                 cursorActive: true

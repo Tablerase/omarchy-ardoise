@@ -17,6 +17,23 @@
  */
 
 /**
+ * @typedef {Object} ReminderItem
+ * @property {string} id - Unique reminder identifier (e.g. "rem_123_0")
+ * @property {string} time - Scheduled notification ISO timestamp string
+ * @property {boolean} notified - Whether notification was triggered
+ * @property {string} [label] - Optional user label or preset name
+ */
+
+/**
+ * @typedef {Object} SubtaskItem
+ * @property {number} id - Subtask unique identifier
+ * @property {string} title - Subtask title
+ * @property {boolean} done - Subtask completion state
+ * @property {number} createdAt - Creation timestamp (ms)
+ * @property {number} [completedAt] - Completion timestamp (ms)
+ */
+
+/**
  * @typedef {Object} Task
  * @property {number|string} id - Unique identifier (timestamp or string)
  * @property {string} title - Task title/content
@@ -28,9 +45,12 @@
  * @property {boolean} done - Whether the task is completed
  * @property {number} createdAt - Creation epoch timestamp (ms)
  * @property {number} [updatedAt] - Last updated epoch timestamp (ms)
- * @property {string|null} [dueDate] - Optional due date string
- * @property {string|null} [reminder] - Optional reminder ISO timestamp string
- * @property {boolean} [notified] - Whether desktop notification was triggered
+ * @property {string|null} [dueDate] - Optional deadline ISO timestamp string
+ * @property {ReminderItem[]} [reminders] - Scheduled alerts/reminders array
+ * @property {string|null} [reminder] - Backward-compatibility mirror for primary/next reminder
+ * @property {boolean} [notified] - Backward-compatibility mirror: true when all reminders notified
+ * @property {number|null} [parentId] - Forward-compatibility: parent task ID
+ * @property {SubtaskItem[]} [subtasks] - Forward-compatibility: subtask items
  * @property {boolean} [isTutorial] - Whether this is an onboarding quest task
  */
 
@@ -48,6 +68,21 @@
  */
 
 /**
+ * @typedef {Task & {
+ *   deletedAt: number,
+ *   deletedSource?: string,
+ *   deletedInHash?: string,
+ *   deletedInShortHash?: string
+ * }} DeletedTask
+ */
+
+/**
+ * @typedef {Object} ContextProfileEntry
+ * @property {string} profile - Last selected profile name for this workspace context
+ * @property {number} updatedAt - Epoch timestamp (ms) when this mapping was last used
+ */
+
+/**
  * @typedef {Object} TodoStoreData
  * @property {number} version - Schema version (always 1)
  * @property {string} activeProfile - Currently active profile
@@ -55,6 +90,7 @@
  * @property {Task[]} todos - Active tasks list
  * @property {Record<string, string>} [profileIcons] - Custom icon glyph mapping per profile name
  * @property {string[]} [recentIcons] - Most recently applied icon glyphs (capped to 18)
+ * @property {Record<string, ContextProfileEntry>} [contextProfiles] - Persisted MRU workspace-to-profile map (capped to 64)
  * @property {boolean} [tutorialSeeded] - Whether onboarding tasks were seeded
  * @property {string} [lastSeenVersion] - Last viewed release version
  */
@@ -63,6 +99,14 @@
  * @typedef {Object} ArchiveData
  * @property {number} version - Archive schema version (always 1)
  * @property {ArchivedTask[]} archived - List of archived completed tasks
+ * @property {DeletedTask[]} [deleted] - List of soft-deleted tasks (Trash)
+ */
+
+/**
+ * @typedef {Object} SoftDeleteResult
+ * @property {TodoStoreData} updatedStore
+ * @property {ArchiveData} updatedArchive
+ * @property {DeletedTask|null} deleted
  */
 
 /**
@@ -76,8 +120,11 @@
  * @property {boolean} [done]
  * @property {number} [updatedAt]
  * @property {string|null} [reminder]
+ * @property {ReminderItem[]} [reminders]
  * @property {string|null} [dueDate]
  * @property {boolean} [notified]
+ * @property {number|null} [parentId]
+ * @property {SubtaskItem[]} [subtasks]
  */
 
 /**
@@ -115,27 +162,27 @@
 
 var CURRENT_SCHEMA_VERSION = 1
 var CURRENT_ARCHIVE_VERSION = 1
-var CURRENT_RELEASE_VERSION = "1.2.0"
+var CURRENT_RELEASE_VERSION = "1.3.0"
 
 var RELEASE_HIGHLIGHTS = {
   version: CURRENT_RELEASE_VERSION,
   title: "What's new in v" + CURRENT_RELEASE_VERSION,
-  summary: "Custom profile glyphs, QuickAdd task editing, smart MRU tag autocomplete, search chips, and snapshot diffs.",
+  summary: "Due dates & multi-reminders, lossless Trash recovery, smart workspace profile MRU, instant tab switching, and automatic QuickAdd snapshots.",
   items: [
-    { icon: "󰄞", title: "Custom Profile Glyphs", desc: "Choose distinct Nerd Font icons for each profile with an interactive keyboard-navigable icon picker." },
-    { icon: "󰆓", title: "Full Task Editing Modal", desc: "Press e on any task to edit title, profile, tags, description notes, and reminders in QuickAdd." },
-    { icon: "󰓹", title: "Smart MRU Tag Autocomplete", desc: "Contextual #tag suggestions harvested from active and archived tasks with O(1) index caching." },
-    { icon: "󰍉", title: "Profile & Tag Search Chips", desc: "Dedicated search chips (index -1) in drawer and QuickAdd for instantaneous tag/profile filtering." }
+    { icon: "󰃭", title: "Due Dates & Multiple Reminders", desc: "Track deadlines separately from multiple scheduled alerts per task with localized natural-language input and Vim calendar navigation." },
+    { icon: "󰆴", title: "Lossless Trash & Deleted Recovery", desc: "Deleted tasks land in a searchable Deleted tab (d) alongside Git history recovery, with automatic snapshots for QuickAdd and external edits." },
+    { icon: "󰉋", title: "Workspace Profile MRU & Instant Tabs", desc: "Remembers your preferred profile per repo or folder (including Herdr and Neovim) and switches panel tabs instantly via delegate pooling." },
+    { icon: "󰊢", title: "Uniform Modals & Empty-Tab Companion", desc: "Fixed 480x680 panel and modal sizing, dirty-tree sync protection, keyboard-focus title marquee, and a lightweight empty-tab buddy." }
   ],
   highlights: [
-    "Custom Profile Glyphs: Set custom Nerd Font icons per profile via interactive icon picker ('e' on profile)",
-    "QuickAdd Task Edit Mode: Full edit mode with profile selector, tag pills, multiline notes, and reminders",
-    "Smart Tag Autocompletion: Contextual hashtag autocompletion (leading profile vs embedded tag)",
-    "Historical Tag Preservation: Tags harvested from both active tasks and todos-archive.json with MRU ordering",
-    "Scalable O(1) Tag Indexing: Sub-millisecond keystroke searches over thousands of tasks with cached indexing",
-    "Profile & Tag Search Chips: Quick '/' search chips with live match counts in drawer and QuickAdd",
-    "Snapshot Diff Visualisation: Direct diff inspection in the UI for git history and undo checkpoints",
-    "Git Snapshot Failure Alerts: Non-blocking warning banner when automatic snapshots or signing fail"
+    "Due Dates & Multiple Reminders: Distinct dueDate deadlines and multi-alert reminders[] with DatePicker and localized ReminderPicker",
+    "Lossless Trash & Deleted Tab: Hold-delete preserves tasks in todos-archive.json (deleted[]) with cross-tab search and Git history fallback",
+    "External-Write Auto-Snapshots & Dirty-Tree Sync: QuickAdd, Service, and editor edits auto-snapshot cleanly; sync and rollback commit dirty state first",
+    "Context-Aware Profile MRU & Herdr Detection: Persists preferred profile per workspace and detects Herdr/Neovim sessions accurately",
+    "Instant Panel Tab Switching: Delegate pooling and lazy-loaded drawers eliminate lag when switching profile tabs",
+    "Uniform 480x680 Panel & Hardened Modals: Zero UI resize jumps across Git Snapshots, Archive & Trash, and Help modals",
+    "Keyboard-Focus Title Marquee & Empty-Tab Companion: Focus-scrolling cropped titles plus a pure-QtQuick Capsule Buddy on empty tabs",
+    "Unified Context Menus & Copy Feedback: Shared ContextActionMenu across all modals with instant 0ms in-panel feedback pills"
   ]
 }
 
@@ -214,7 +261,7 @@ function getTutorialTasks(baseTime) {
     {
       id: t0 + 4,
       title: "󰌌 Set up global shortcuts for Panel & QuickAdd (expand for setup)",
-      description: "Summon Ardoise from anywhere in Hyprland!\n\nAdd to ~/.config/hypr/bindings.lua (or click 󰌌 in header to copy & open):\no.bind(\"SUPER + ALT + T\", \"Ardoise Panel\", \"omarchy-shell tablerase.ardoise toggle\")\no.bind(\"SUPER + SHIFT + T\", \"Ardoise Quick Add\", \"omarchy-shell shell toggle tablerase.ardoise '{}'\")",
+      description: "Summon Ardoise from anywhere in Hyprland!\n\nAdd to ~/.config/hypr/bindings.lua (or click 󰌌 in header to copy & open):\no.bind(\"SUPER + ALT + T\", \"Ardoise Quick Add\", { panel = \"tablerase.ardoise\" })\no.bind(\"SUPER + SHIFT + ALT + T\", \"Ardoise Panel\", \"omarchy-shell tablerase.ardoise toggle\")",
       profile: "personal",
       done: false,
       isTutorial: true,
@@ -229,7 +276,7 @@ function getTutorialTasks(baseTime) {
     },
     {
       id: t0 + 3,
-      title: "󰐕 Press Shift+A (or Super+Shift+T) to open Quick Add modal",
+      title: "󰐕 Press Shift+A (or Super+Alt+T) to open Quick Add modal",
       description: "Quick Add is Ardoise's premier task entry surface! Press Shift+A (capital A) to open it from the panel (lowercase 'a' or 'i' focuses the in-panel input field). Try adding a task title, typing a #profile or #tag to route it, or toggling a note/reminder before pressing Enter to submit.",
       profile: "personal",
       done: false,
@@ -381,13 +428,18 @@ function getIpcHelp() {
     "",
     "TASKS & LIST LIFECYCLE:",
     "  list                             Return full JSON array of active tasks",
-    "  get <id>                         Get single task JSON by ID (active or archived)",
+    "  get <id>                         Get single task JSON by ID (active, archived, or deleted)",
     "  count                            Return total pending task count string",
     "  add <title>                      Add new task (supports #profile and #tags)",
-    "  addDetailed <title> <notes> <r>  Add task with explicit notes and reminder (+1h, ISO)",
+    "  addDetailed <title> <n> <r> [d]  Add task with notes, reminder (+1h, ISO), and optional due date",
+    "  setDueDate <id> <date>           Set task due date (preset: today, tomorrow, ISO)",
+    "  clearDueDate <id>                Clear task due date",
+    "  addReminder <id> <reminder>      Add a reminder (+1h, tomorrow 9am, ISO)",
+    "  removeReminder <id> <remId|idx>  Remove a reminder by ID or index",
+    "  clearReminders <id>              Clear all reminders from task",
     "  toggleTodo <id>                  Toggle task completion (done)",
     "  update <id> <fieldsJson>         Update task properties (reminder, notes, profile)",
-    "  remove <id>                      Delete task by ID",
+    "  remove <id>                      Soft-delete task by ID (moves to Trash)",
     "  clear                            Archive and clear completed tasks in current filter",
     "",
     "PROFILES:",
@@ -397,11 +449,16 @@ function getIpcHelp() {
     "  setProfileIcon <p> <glyph>       Set custom Nerd Font icon for profile",
     "  getProfileIcons                  Return JSON map of custom profile icons",
     "",
-    "ARCHIVE BROWSER:",
+    "ARCHIVE & TRASH (COMPLETED & DELETED TASKS):",
     "  archived                         Return raw archive JSON string",
-    "  archiveCount                     Return count of archived tasks",
+    "  archiveCount                     Return count of archived completed tasks",
     "  unarchive <id>                   Restore archived task back to active store",
     "  purgeArchived <id>               Permanently delete task from archive",
+    "  deleted                          Return JSON array of soft-deleted tasks (Trash)",
+    "  deletedCount                     Return count of soft-deleted tasks",
+    "  searchDeleted <query>            Search soft-deleted and Git-history deleted tasks",
+    "  restoreDeleted <id>              Restore deleted task from Trash or Git history",
+    "  purgeDeleted <id>                Permanently delete task from Trash",
     "",
     "GIT BACKUPS & REMOTE SYNC:",
     "  gitHistory                       Return JSON array of commit snapshots",
@@ -411,6 +468,9 @@ function getIpcHelp() {
     "  gitSync                          Sync tasks with remote repository (3-way merge)",
     "  gitSetRemote <url>               Configure Git remote URL",
     "  gitGetRemote                     Get configured Git remote URL",
+    "  gitSnapshotWarning               Return current snapshot/signing warning string if any",
+    "  gitDisableSigning                Disable local commit.gpgsign in data repo and retry snapshot",
+    "  gitRefresh                       Refresh cached Git snapshot history from disk",
     "  autoSetupGitRemote [name]        Create private GitHub repository via gh CLI",
     "  gitAutoSetup [name]              Alias for autoSetupGitRemote",
     "",
@@ -478,6 +538,17 @@ function normalizeLocation(raw) {
 }
 
 /**
+ * Checks whether a value is a JS Array or a QML sequence (QVariantList).
+ * In Qt6/QV4, nested arrays on QML modelData/var properties become QV4::Sequence
+ * objects where Array.isArray() returns false but numeric .length and [i] indexing work.
+ * @param {any} val
+ * @returns {val is any[]}
+ */
+function isList(val) {
+  return Boolean(val && typeof val === "object" && typeof val.length === "number")
+}
+
+/**
  * Normalizes an arbitrary raw task object into a clean Schema v1 Task.
  * @param {any} raw
  * @returns {Task|null}
@@ -493,7 +564,7 @@ function normalizeTask(raw) {
   var repo = raw.repo ? String(raw.repo).trim() : null
   /** @type {string[]} */
   var tags = []
-  if (Array.isArray(raw.tags)) {
+  if (isList(raw.tags)) {
     for (var ti = 0; ti < raw.tags.length; ti++) {
       var cleanTag = cleanProfileName(raw.tags[ti])
       if (cleanTag && tags.indexOf(cleanTag) === -1) {
@@ -506,8 +577,57 @@ function normalizeTask(raw) {
   var createdAt = Number(raw.createdAt) || (typeof id === "number" ? id : now)
   var updatedAt = raw.updatedAt ? (Number(raw.updatedAt) || createdAt) : undefined
   var dueDate = raw.dueDate ? String(raw.dueDate) : null
-  var reminder = raw.reminder ? String(raw.reminder) : null
-  var notified = Boolean(raw.notified)
+  /** @type {ReminderItem[]} */
+  var reminders = []
+  if (isList(raw.reminders) && raw.reminders.length > 0) {
+    for (var ri = 0; ri < raw.reminders.length; ri++) {
+      var rItem = raw.reminders[ri]
+      if (rItem) {
+        var rTime = typeof rItem === "string" ? rItem : (rItem.time ? String(rItem.time) : "")
+        if (rTime) {
+          var rNotified = typeof rItem === "object" ? Boolean(rItem.notified) : false
+          var rId = (typeof rItem === "object" && rItem.id) ? String(rItem.id) : ("rem_" + id + "_" + ri)
+          var rLabel = (typeof rItem === "object" && rItem.label) ? String(rItem.label) : undefined
+          reminders.push({ id: rId, time: rTime, notified: rNotified, label: rLabel })
+        }
+      }
+    }
+  } else if (raw.reminder) {
+    reminders.push({
+      id: "rem_" + id + "_0",
+      time: String(raw.reminder),
+      notified: Boolean(raw.notified)
+    })
+  }
+
+  // Backward compatibility: mirror primary active reminder and aggregate notified status
+  var activeReminder = null
+  var allNotified = reminders.length > 0
+  for (var rj = 0; rj < reminders.length; rj++) {
+    if (!reminders[rj].notified) {
+      allNotified = false
+      if (!activeReminder) {
+        activeReminder = reminders[rj].time
+      }
+    }
+  }
+  if (!activeReminder && reminders.length > 0) {
+    activeReminder = reminders[0].time
+  }
+  var reminder = activeReminder || (raw.reminder ? String(raw.reminder) : null)
+  var notified = reminders.length > 0 ? allNotified : Boolean(raw.notified)
+
+  var parentId = (raw.parentId !== undefined && raw.parentId !== null) ? (typeof raw.parentId === "number" ? raw.parentId : Number(raw.parentId) || null) : null
+  /** @type {any[]} */
+  var subtasks = []
+  if (isList(raw.subtasks)) {
+    for (var si = 0; si < raw.subtasks.length; si++) {
+      var st = raw.subtasks[si]
+      if (st && typeof st === "object") {
+        subtasks.push(JSON.parse(JSON.stringify(st)))
+      }
+    }
+  }
 
   /** @type {Task & Record<string, any>} */
   var task = {
@@ -522,8 +642,11 @@ function normalizeTask(raw) {
     createdAt: createdAt,
     updatedAt: updatedAt,
     dueDate: dueDate,
+    reminders: reminders,
     reminder: reminder,
-    notified: notified
+    notified: notified,
+    parentId: parentId,
+    subtasks: subtasks
   }
 
   // Forward compatibility: preserve unknown fields introduced by newer schemas
@@ -533,6 +656,27 @@ function normalizeTask(raw) {
     }
   }
 
+  return task
+}
+
+/**
+ * Clones a task object, normalizing fields and stripping any transient diff/UI properties.
+ * @param {any} raw
+ * @returns {Task|null}
+ */
+function cloneTask(raw) {
+  if (!raw || typeof raw !== "object") return null
+  var task = /** @type {Task & Record<string, any>} */ (normalizeTask(raw))
+  if (task) {
+    delete task.diffStatus
+    delete task.diffDetail
+    delete task.isMissing
+    delete task.isArchived
+    delete task.deletedAt
+    delete task.deletedSource
+    delete task.deletedInHash
+    delete task.deletedInShortHash
+  }
   return task
 }
 
@@ -557,7 +701,7 @@ function normalize(raw) {
   }
 
   // Legacy format: raw array of todos
-  if (Array.isArray(data)) {
+  if (isList(data)) {
     /** @type {Task[]} */
     var legacyTodos = []
     /** @type {Record<string, boolean>} */
@@ -574,7 +718,8 @@ function normalize(raw) {
       version: CURRENT_SCHEMA_VERSION,
       activeProfile: "personal",
       profiles: profileList,
-      todos: legacyTodos
+      todos: legacyTodos,
+      contextProfiles: seedContextProfilesFromTodos(legacyTodos)
     }
   }
 
@@ -587,7 +732,7 @@ function normalize(raw) {
   /** @type {Record<string, boolean>} */
   var seenProfiles = { "personal": true, "work": true, "all": true }
 
-  if (Array.isArray(data.profiles)) {
+  if (isList(data.profiles)) {
     for (var p = 0; p < data.profiles.length; p++) {
       var c = cleanProfileName(data.profiles[p])
       if (c && c !== "all" && !seenProfiles[c]) {
@@ -599,7 +744,7 @@ function normalize(raw) {
 
   /** @type {Task[]} */
   var todos = []
-  if (Array.isArray(data.todos)) {
+  if (isList(data.todos)) {
     for (var j = 0; j < data.todos.length; j++) {
       var task = normalizeTask(data.todos[j])
       if (task && task.title) {
@@ -618,7 +763,7 @@ function normalize(raw) {
 
   /** @type {Record<string, string>} */
   var profileIcons = {}
-  if (data.profileIcons && typeof data.profileIcons === "object" && !Array.isArray(data.profileIcons)) {
+  if (data.profileIcons && typeof data.profileIcons === "object" && !isList(data.profileIcons)) {
     for (var iconKey in data.profileIcons) {
       if (Object.prototype.hasOwnProperty.call(data.profileIcons, iconKey)) {
         var cleanKey = cleanProfileName(iconKey).toLowerCase()
@@ -632,7 +777,7 @@ function normalize(raw) {
 
   /** @type {string[]} */
   var recentIcons = []
-  if (Array.isArray(data.recentIcons)) {
+  if (isList(data.recentIcons)) {
     for (var ri = 0; ri < data.recentIcons.length; ri++) {
       var rGlyph = data.recentIcons[ri]
       if (typeof rGlyph === "string" && rGlyph.trim() && recentIcons.indexOf(rGlyph.trim()) === -1) {
@@ -642,6 +787,11 @@ function normalize(raw) {
     }
   }
 
+  /** @type {Record<string, ContextProfileEntry>} */
+  var contextProfiles = (data.contextProfiles === undefined)
+    ? seedContextProfilesFromTodos(todos)
+    : normalizeContextProfiles(data.contextProfiles)
+
   /** @type {TodoStoreData & Record<string, any>} */
   var store = {
     version: resolvedVersion,
@@ -649,7 +799,8 @@ function normalize(raw) {
     profiles: profiles,
     todos: todos,
     profileIcons: profileIcons,
-    recentIcons: recentIcons
+    recentIcons: recentIcons,
+    contextProfiles: contextProfiles
   }
 
   // Forward compatibility: preserve root properties introduced by future schemas
@@ -887,12 +1038,13 @@ function cloneStore(store) {
  * @param {string} rawTitle
  * @param {string} [description]
  * @param {string} [explicitProfile]
- * @param {string|null} [reminderTime]
+ * @param {string|null|ReminderItem[]} [reminderTime]
  * @param {TaskLocation|string|null} [location]
  * @param {string[]} [explicitTags]
+ * @param {string|null} [dueDate]
  * @returns {TodoStoreData}
  */
-function addTodo(store, rawTitle, description, explicitProfile, reminderTime, location, explicitTags) {
+function addTodo(store, rawTitle, description, explicitProfile, reminderTime, location, explicitTags, dueDate) {
   var s = cloneStore(store)
   var hasExplicitProfile = Boolean(explicitProfile && String(explicitProfile).trim().length > 0)
   var parsed = parseTaskInput(
@@ -926,7 +1078,18 @@ function addTodo(store, rawTitle, description, explicitProfile, reminderTime, lo
   // Combine and deduplicate tags
   /** @type {string[]} */
   var tagList = []
-  var rawTags = (Array.isArray(explicitTags) ? explicitTags : []).concat(parsed.tags || [])
+  /** @type {string[]} */
+  var rawTags = []
+  if (isList(explicitTags)) {
+    for (var eti = 0; eti < explicitTags.length; eti++) {
+      rawTags.push(explicitTags[eti])
+    }
+  }
+  if (isList(parsed.tags)) {
+    for (var pti = 0; pti < parsed.tags.length; pti++) {
+      rawTags.push(parsed.tags[pti])
+    }
+  }
   for (var ti = 0; ti < rawTags.length; ti++) {
     var tg = cleanProfileName(rawTags[ti])
     if (tg && tagList.indexOf(tg) === -1) {
@@ -940,6 +1103,32 @@ function addTodo(store, rawTitle, description, explicitProfile, reminderTime, lo
     normLocation.repo = repo
   }
 
+  /** @type {ReminderItem[]} */
+  var reminders = []
+  if (isList(reminderTime)) {
+    for (var rmi = 0; rmi < reminderTime.length; rmi++) {
+      var itm = reminderTime[rmi]
+      if (itm) {
+        var tm = typeof itm === "string" ? itm : (itm.time ? String(itm.time) : "")
+        if (tm) {
+          reminders.push({
+            id: (typeof itm === "object" && itm.id) ? String(itm.id) : ("rem_" + taskId + "_" + rmi),
+            time: tm,
+            notified: typeof itm === "object" ? Boolean(itm.notified) : false,
+            label: (typeof itm === "object" && itm.label) ? String(itm.label) : undefined
+          })
+        }
+      }
+    }
+  } else if (reminderTime) {
+    reminders.push({
+      id: "rem_" + taskId + "_0",
+      time: String(reminderTime),
+      notified: false
+    })
+  }
+  var firstRem = reminders.length > 0 ? reminders[0].time : null
+
   /** @type {Task} */
   var newTask = {
     id: taskId,
@@ -952,12 +1141,18 @@ function addTodo(store, rawTitle, description, explicitProfile, reminderTime, lo
     done: false,
     createdAt: now,
     updatedAt: now,
-    dueDate: null,
-    reminder: reminderTime ? String(reminderTime) : null,
-    notified: false
+    dueDate: dueDate ? String(dueDate) : null,
+    reminders: reminders,
+    reminder: firstRem,
+    notified: false,
+    parentId: null,
+    subtasks: []
   }
 
   s.todos.unshift(newTask)
+  if (normLocation) {
+    recordContextProfile(s, normLocation, profile, now)
+  }
   return s
 }
 
@@ -974,10 +1169,24 @@ function toggleTodo(store, id) {
       s.todos[i].done = !s.todos[i].done
       s.todos[i].updatedAt = Date.now()
       // If unmarked as done and reminder is in the future, allow notification again
-      if (!s.todos[i].done && s.todos[i].reminder) {
-        var remTime = new Date(s.todos[i].reminder || "").getTime()
-        if (remTime > Date.now()) {
-          s.todos[i].notified = false
+      if (!s.todos[i].done) {
+        var nowMs = Date.now()
+        if (Array.isArray(s.todos[i].reminders)) {
+          var hasFuture = false
+          for (var ri = 0; ri < s.todos[i].reminders.length; ri++) {
+            var rTime = new Date(s.todos[i].reminders[ri].time || "").getTime()
+            if (!isNaN(rTime) && rTime > nowMs) {
+              s.todos[i].reminders[ri].notified = false
+              hasFuture = true
+            }
+          }
+          if (hasFuture) s.todos[i].notified = false
+        }
+        if (s.todos[i].reminder) {
+          var remTime = new Date(s.todos[i].reminder || "").getTime()
+          if (remTime > nowMs) {
+            s.todos[i].notified = false
+          }
         }
       }
       break
@@ -1005,7 +1214,7 @@ function removeTodo(store, id) {
  * @returns {Task|null}
  */
 function getTaskById(store, id) {
-  if (!store || !Array.isArray(store.todos)) return null
+  if (!store || !isList(store.todos)) return null
   var idStr = String(id)
   for (var i = 0; i < store.todos.length; i++) {
     if (store.todos[i] && String(store.todos[i].id) === idStr) {
@@ -1056,22 +1265,102 @@ function updateTodo(store, id, fields) {
         t.profile = p
         if (s.profiles.indexOf(p) === -1) s.profiles.push(p)
       }
-      if (fields.repo !== undefined) t.repo = fields.repo ? String(fields.repo).trim() : null
       if (fields.tags !== undefined) {
-        t.tags = Array.isArray(fields.tags)
-          ? fields.tags.map(function (tg) { return cleanProfileName(tg) }).filter(Boolean)
-          : []
+        if (isList(fields.tags)) {
+          /** @type {string[]} */
+          var cleanTags = []
+          for (var tgi = 0; tgi < fields.tags.length; tgi++) {
+            var ctg = cleanProfileName(fields.tags[tgi])
+            if (ctg && cleanTags.indexOf(ctg) === -1) cleanTags.push(ctg)
+          }
+          t.tags = cleanTags
+        } else {
+          t.tags = []
+        }
       }
       if (fields.location !== undefined) {
+        var oldLocRepo = (t.location && t.location.repo) ? t.location.repo : null
         t.location = normalizeLocation(fields.location)
+        if (fields.repo === undefined) {
+          if (!t.repo || t.repo === oldLocRepo) {
+            t.repo = (t.location && t.location.repo) ? t.location.repo : null
+          } else if (t.location && t.repo && !t.location.repo) {
+            t.location.repo = t.repo
+          }
+        }
+      }
+      if (fields.repo !== undefined) {
+        var oldRepo = t.repo
+        t.repo = fields.repo ? String(fields.repo).trim() : null
+        if (t.location) {
+          if (t.repo && !t.location.repo) {
+            t.location.repo = t.repo
+          } else if (!t.repo && t.location.repo === oldRepo) {
+            t.location.repo = null
+          }
+        }
       }
       if (fields.done !== undefined) t.done = Boolean(fields.done)
-      if (fields.reminder !== undefined) {
-        t.reminder = fields.reminder ? String(fields.reminder) : null
-        t.notified = false
-      }
       if (fields.dueDate !== undefined) t.dueDate = fields.dueDate ? String(fields.dueDate) : null
-      if (fields.notified !== undefined) t.notified = Boolean(fields.notified)
+      if (fields.reminders !== undefined) {
+        if (isList(fields.reminders)) {
+          /** @type {ReminderItem[]} */
+          var normRems = []
+          for (var ri = 0; ri < fields.reminders.length; ri++) {
+            var ritm = fields.reminders[ri]
+            if (ritm) {
+              var rtm = typeof ritm === "string" ? ritm : (ritm.time ? String(ritm.time) : "")
+              if (rtm) {
+                normRems.push({
+                  id: (typeof ritm === "object" && ritm.id) ? String(ritm.id) : ("rem_" + t.id + "_" + ri),
+                  time: rtm,
+                  notified: typeof ritm === "object" ? Boolean(ritm.notified) : false,
+                  label: (typeof ritm === "object" && ritm.label) ? String(ritm.label) : undefined
+                })
+              }
+            }
+          }
+          t.reminders = normRems
+          var actRem = null
+          var allNotif = normRems.length > 0
+          for (var rk = 0; rk < normRems.length; rk++) {
+            if (!normRems[rk].notified) {
+              allNotif = false
+              if (!actRem) actRem = normRems[rk].time
+            }
+          }
+          if (!actRem && normRems.length > 0) actRem = normRems[0].time
+          t.reminder = actRem
+          t.notified = normRems.length > 0 ? allNotif : false
+        } else {
+          t.reminders = []
+          t.reminder = null
+          t.notified = false
+        }
+      } else if (fields.reminder !== undefined) {
+        if (fields.reminder) {
+          t.reminder = String(fields.reminder)
+          t.reminders = [{ id: "rem_" + t.id + "_0", time: String(fields.reminder), notified: false }]
+          t.notified = false
+        } else {
+          t.reminder = null
+          t.reminders = []
+          t.notified = false
+        }
+      }
+      if (fields.notified !== undefined) {
+        t.notified = Boolean(fields.notified)
+        if (isList(t.reminders)) {
+          for (var rni = 0; rni < t.reminders.length; rni++) {
+            t.reminders[rni].notified = t.notified
+          }
+        }
+      }
+      if (fields.parentId !== undefined) t.parentId = fields.parentId ? Number(fields.parentId) : null
+      if (fields.subtasks !== undefined && isList(fields.subtasks)) t.subtasks = fields.subtasks
+      if ((fields.profile !== undefined || fields.location !== undefined) && t.location && t.profile) {
+        recordContextProfile(s, t.location, t.profile, now)
+      }
       break
     }
   }
@@ -1085,7 +1374,7 @@ function updateTodo(store, id, fields) {
  * @returns {TodoStoreData}
  */
 function markTasksNotified(store, ids) {
-  if (!store || !Array.isArray(store.todos) || !Array.isArray(ids) || ids.length === 0) return store
+  if (!store || !isList(store.todos) || !isList(ids) || ids.length === 0) return store
   /** @type {Record<string, boolean>} */
   var idSet = {}
   for (var k = 0; k < ids.length; k++) {
@@ -1097,6 +1386,190 @@ function markTasksNotified(store, ids) {
     if (idSet[String(s.todos[i].id)]) {
       s.todos[i].notified = true
       s.todos[i].updatedAt = now
+      if (isList(s.todos[i].reminders)) {
+        for (var ri = 0; ri < s.todos[i].reminders.length; ri++) {
+          var remT = new Date(s.todos[i].reminders[ri].time || "").getTime()
+          if (!isNaN(remT) && remT <= now) {
+            s.todos[i].reminders[ri].notified = true
+          }
+        }
+        var nextActive = null
+        var allDoneNotif = true
+        for (var rj = 0; rj < s.todos[i].reminders.length; rj++) {
+          if (!s.todos[i].reminders[rj].notified) {
+            allDoneNotif = false
+            if (!nextActive) nextActive = s.todos[i].reminders[rj].time
+          }
+        }
+        s.todos[i].notified = allDoneNotif
+        if (nextActive) s.todos[i].reminder = nextActive
+      }
+    }
+  }
+  return s
+}
+
+/**
+ * Adds a reminder to a task's reminders array.
+ * @param {TodoStoreData} store
+ * @param {number|string} taskId
+ * @param {string} reminderTime
+ * @param {string} [label]
+ * @returns {TodoStoreData}
+ */
+function addReminder(store, taskId, reminderTime, label) {
+  if (!store || !isList(store.todos) || !reminderTime) return store
+  var s = cloneStore(store)
+  var now = Date.now()
+  for (var i = 0; i < s.todos.length; i++) {
+    if (String(s.todos[i].id) === String(taskId)) {
+      var t = s.todos[i]
+      if (!isList(t.reminders)) t.reminders = []
+      if (t.reminders.length === 0 && t.reminder) {
+        t.reminders.push({
+          id: "rem_" + t.id + "_0",
+          time: String(t.reminder),
+          notified: Boolean(t.notified)
+        })
+      }
+      var exists = false
+      for (var ex = 0; ex < t.reminders.length; ex++) {
+        if (t.reminders[ex].time === String(reminderTime)) {
+          exists = true
+          break
+        }
+      }
+      if (!exists) {
+        var remId = "rem_" + t.id + "_" + now + "_" + t.reminders.length
+        t.reminders.push({
+          id: remId,
+          time: String(reminderTime),
+          notified: false,
+          label: label ? String(label) : undefined
+        })
+      }
+      t.reminders.sort(function (a, b) {
+        var ta = new Date(a.time).getTime()
+        var tb = new Date(b.time).getTime()
+        return (isNaN(ta) ? 0 : ta) - (isNaN(tb) ? 0 : tb)
+      })
+      t.updatedAt = now
+      var actRem = null
+      for (var r = 0; r < t.reminders.length; r++) {
+        if (!t.reminders[r].notified && !actRem) actRem = t.reminders[r].time
+      }
+      t.reminder = actRem || (t.reminders.length > 0 ? t.reminders[0].time : null)
+      t.notified = false
+      break
+    }
+  }
+  return s
+}
+
+/**
+ * Removes a single reminder by ID (or index) from a task.
+ * @param {TodoStoreData} store
+ * @param {number|string} taskId
+ * @param {string|number} reminderIdOrIndex
+ * @returns {TodoStoreData}
+ */
+function removeReminder(store, taskId, reminderIdOrIndex) {
+  if (!store || !isList(store.todos)) return store
+  var s = cloneStore(store)
+  var now = Date.now()
+  for (var i = 0; i < s.todos.length; i++) {
+    if (String(s.todos[i].id) === String(taskId)) {
+      var t = s.todos[i]
+      if (!isList(t.reminders)) break
+      /** @type {ReminderItem[]} */
+      var filtered = []
+      for (var r = 0; r < t.reminders.length; r++) {
+        var match = (typeof reminderIdOrIndex === "number" && r === reminderIdOrIndex) ||
+                    (String(t.reminders[r].id) === String(reminderIdOrIndex))
+        if (!match) filtered.push(t.reminders[r])
+      }
+      t.reminders = filtered
+      t.updatedAt = now
+      var actRem = null
+      var allNotif = t.reminders.length > 0
+      for (var k = 0; k < t.reminders.length; k++) {
+        if (!t.reminders[k].notified) {
+          allNotif = false
+          if (!actRem) actRem = t.reminders[k].time
+        }
+      }
+      t.reminder = actRem || (t.reminders.length > 0 ? t.reminders[0].time : null)
+      t.notified = t.reminders.length > 0 ? allNotif : false
+      break
+    }
+  }
+  return s
+}
+
+/**
+ * Clears all reminders for a task.
+ * @param {TodoStoreData} store
+ * @param {number|string} taskId
+ * @returns {TodoStoreData}
+ */
+function clearReminders(store, taskId) {
+  return updateTodo(store, taskId, { reminder: null, reminders: [] })
+}
+
+/**
+ * Sets due date for a task.
+ * @param {TodoStoreData} store
+ * @param {number|string} taskId
+ * @param {string|null} dueDateIso
+ * @returns {TodoStoreData}
+ */
+function setDueDate(store, taskId, dueDateIso) {
+  return updateTodo(store, taskId, { dueDate: dueDateIso ? String(dueDateIso) : null })
+}
+
+/**
+ * Clears due date for a task.
+ * @param {TodoStoreData} store
+ * @param {number|string} taskId
+ * @returns {TodoStoreData}
+ */
+function clearDueDate(store, taskId) {
+  return updateTodo(store, taskId, { dueDate: null })
+}
+
+/**
+ * Marks a specific reminder on a task as notified.
+ * @param {TodoStoreData} store
+ * @param {number|string} taskId
+ * @param {string} reminderId
+ * @returns {TodoStoreData}
+ */
+function markReminderNotified(store, taskId, reminderId) {
+  if (!store || !isList(store.todos)) return store
+  var s = cloneStore(store)
+  var now = Date.now()
+  for (var i = 0; i < s.todos.length; i++) {
+    if (String(s.todos[i].id) === String(taskId)) {
+      var t = s.todos[i]
+      if (isList(t.reminders)) {
+        var allNotif = true
+        var nextActive = null
+        for (var r = 0; r < t.reminders.length; r++) {
+          if (String(t.reminders[r].id) === String(reminderId) || t.reminders[r].time === reminderId) {
+            t.reminders[r].notified = true
+          }
+          if (!t.reminders[r].notified) {
+            allNotif = false
+            if (!nextActive) nextActive = t.reminders[r].time
+          }
+        }
+        t.notified = allNotif
+        t.reminder = nextActive || (t.reminders.length > 0 ? t.reminders[0].time : null)
+      } else {
+        t.notified = true
+      }
+      t.updatedAt = now
+      break
     }
   }
   return s
@@ -1136,6 +1609,16 @@ function removeProfile(store, name) {
   }
   if (s.activeProfile === p) {
     s.activeProfile = "personal"
+  }
+  if (s.contextProfiles && typeof s.contextProfiles === "object") {
+    var prunedCtx = normalizeContextProfiles(s.contextProfiles)
+    var ctxKeys = Object.keys(prunedCtx)
+    for (var ci = 0; ci < ctxKeys.length; ci++) {
+      if (prunedCtx[ctxKeys[ci]].profile === p) {
+        delete prunedCtx[ctxKeys[ci]]
+      }
+    }
+    s.contextProfiles = prunedCtx
   }
   return s
 }
@@ -1194,6 +1677,9 @@ function getProfileIcons(store) {
  */
 function clearCompleted(store, profileFilter) {
   var s = cloneStore(store)
+  if (s.contextProfiles === undefined && isList(s.todos)) {
+    s.contextProfiles = seedContextProfilesFromTodos(s.todos)
+  }
   var cleanFilter = (profileFilter && profileFilter !== "all") ? cleanProfileName(profileFilter) : (profileFilter === "all" ? "all" : null)
   if (cleanFilter && cleanFilter !== "all") {
     s.todos = s.todos.filter(function (t) {
@@ -1212,7 +1698,7 @@ function clearCompleted(store, profileFilter) {
  * @returns {number}
  */
 function getPendingCount(store, profileFilter) {
-  if (!store || !Array.isArray(store.todos)) return 0
+  if (!store || !isList(store.todos)) return 0
   var count = 0
   for (var i = 0; i < store.todos.length; i++) {
     var t = store.todos[i]
@@ -1226,9 +1712,30 @@ function getPendingCount(store, profileFilter) {
 }
 
 /**
+ * Counts pending (uncompleted) tasks grouped by profile in a single O(N) pass.
+ * @param {TodoStoreData|null|undefined} store
+ * @returns {Record<string, number>}
+ */
+function getPendingCountsByProfile(store) {
+  /** @type {Record<string, number>} */
+  var counts = {}
+  if (!store || !isList(store.todos)) return counts
+  for (var i = 0; i < store.todos.length; i++) {
+    var t = store.todos[i]
+    if (t && !t.done) {
+      var p = cleanProfileName(t.profile)
+      if (p && p !== "all") {
+        counts[p] = (counts[p] || 0) + 1
+      }
+    }
+  }
+  return counts
+}
+
+/**
  * Comparator function to sort tasks according to:
- * 1. Due/reminder time (incomplete tasks with reminder/dueDate, sorted by earliest due first)
- * 2. Active incomplete tasks (without reminder/dueDate, sorted by recency descending)
+ * 1. Due/reminder time (incomplete tasks with dueDate or reminder, sorted by earliest target first)
+ * 2. Active incomplete tasks (without dueDate/reminder, sorted by recency descending)
  * 3. Last completed tasks (completed tasks sorted by completion recency descending)
  *
  * @param {Task} a
@@ -1250,28 +1757,50 @@ function compareTasks(a, b) {
     return String(a.title || "").localeCompare(String(b.title || ""))
   }
 
-  // 3. Both incomplete: check due/reminder time
-  var aRem = a ? (a.reminder || a.dueDate || "") : ""
-  var bRem = b ? (b.reminder || b.dueDate || "") : ""
-  var aRemTime = aRem ? new Date(aRem).getTime() : NaN
-  var bRemTime = bRem ? new Date(bRem).getTime() : NaN
-  var aHasValidRem = !isNaN(aRemTime) && aRemTime > 0
-  var bHasValidRem = !isNaN(bRemTime) && bRemTime > 0
+  // Helper to extract effective target timestamp and whether it's an explicit due date
+  function extractTarget(task) {
+    if (!task) return { time: NaN, isDueDate: false }
+    if (task.dueDate) {
+      var dTime = new Date(task.dueDate).getTime()
+      if (!isNaN(dTime) && dTime > 0) return { time: dTime, isDueDate: true }
+    }
+    if (isList(task.reminders) && task.reminders.length > 0) {
+      var minR = Infinity
+      for (var r = 0; r < task.reminders.length; r++) {
+        var rItem = task.reminders[r]
+        var rTimeStr = (rItem && typeof rItem === "object") ? rItem.time : String(rItem || "")
+        var rt = new Date(rTimeStr).getTime()
+        if (!isNaN(rt) && rt < minR) minR = rt
+      }
+      if (minR !== Infinity) return { time: minR, isDueDate: false }
+    }
+    if (task.reminder) {
+      var rTime = new Date(task.reminder).getTime()
+      if (!isNaN(rTime) && rTime > 0) return { time: rTime, isDueDate: false }
+    }
+    return { time: NaN, isDueDate: false }
+  }
+
+  var aTarget = extractTarget(a)
+  var bTarget = extractTarget(b)
+  var aHasTarget = !isNaN(aTarget.time)
+  var bHasTarget = !isNaN(bTarget.time)
 
   // 3a. Tasks with due/reminder come before tasks without
-  if (aHasValidRem && !bHasValidRem) return -1
-  if (!aHasValidRem && bHasValidRem) return 1
+  if (aHasTarget && !bHasTarget) return -1
+  if (!aHasTarget && bHasTarget) return 1
 
   // 3b. Both have due/reminder: earliest due/reminder time first
-  if (aHasValidRem && bHasValidRem) {
-    if (aRemTime !== bRemTime) return aRemTime - bRemTime
+  if (aHasTarget && bHasTarget) {
+    if (aTarget.time !== bTarget.time) return aTarget.time - bTarget.time
+    if (aTarget.isDueDate !== bTarget.isDueDate) return aTarget.isDueDate ? -1 : 1
     var aActiveTime = Math.max(Number(a.updatedAt) || 0, Number(a.createdAt) || 0)
     var bActiveTime = Math.max(Number(b.updatedAt) || 0, Number(b.createdAt) || 0)
     if (bActiveTime !== aActiveTime) return bActiveTime - aActiveTime
     return String(a.title || "").localeCompare(String(b.title || ""))
   }
 
-  // 3c. Both active (no reminder): most recently updated/created first
+  // 3c. Both active (no reminder/due): most recently updated/created first
   var aTime = Math.max(Number(a.updatedAt) || 0, Number(a.createdAt) || 0)
   var bTime = Math.max(Number(b.updatedAt) || 0, Number(b.createdAt) || 0)
   if (bTime !== aTime) return bTime - aTime
@@ -1292,8 +1821,12 @@ function compareTasks(a, b) {
  * @returns {Task[]}
  */
 function getFilteredTodos(store, profileFilter, tagFilter, repoFilter, searchFilter) {
-  if (!store || !Array.isArray(store.todos)) return []
-  var list = store.todos
+  if (!store || !isList(store.todos)) return []
+  /** @type {Task[]} */
+  var list = []
+  for (var li = 0; li < store.todos.length; li++) {
+    if (store.todos[li]) list.push(store.todos[li])
+  }
   var rawSearch = searchFilter ? String(searchFilter).trim() : ""
   var isHashSearch = rawSearch.charAt(0) === "#"
   if (profileFilter && profileFilter !== "all" && !isHashSearch) {
@@ -1305,7 +1838,11 @@ function getFilteredTodos(store, profileFilter, tagFilter, repoFilter, searchFil
   if (tagFilter && tagFilter !== "all") {
     var cleanTag = cleanProfileName(tagFilter)
     list = list.filter(function (t) {
-      return Array.isArray(t.tags) && t.tags.indexOf(cleanTag) !== -1
+      if (!isList(t.tags)) return false
+      for (var ti = 0; ti < t.tags.length; ti++) {
+        if (t.tags[ti] === cleanTag) return true
+      }
+      return false
     })
   }
   if (repoFilter && repoFilter !== "all") {
@@ -1323,14 +1860,24 @@ function getFilteredTodos(store, profileFilter, tagFilter, repoFilter, searchFil
       list = list.filter(function (t) {
         if (isHash && cleanQ) {
           var profMatch = Boolean(t.profile && cleanProfileName(t.profile).toLowerCase().includes(cleanQ))
-          var tagMatch = Boolean(Array.isArray(t.tags) && t.tags.some(function (tag) { return String(tag).toLowerCase().includes(cleanQ) }))
+          var tagMatch = false
+          if (isList(t.tags)) {
+            for (var tgi = 0; tgi < t.tags.length; tgi++) {
+              if (String(t.tags[tgi]).toLowerCase().includes(cleanQ)) { tagMatch = true; break }
+            }
+          }
           return profMatch || tagMatch
         }
         var q = rawQ.toLowerCase()
         var inTitle = Boolean(t.title && t.title.toLowerCase().includes(q))
         var inDesc = Boolean(t.description && t.description.toLowerCase().includes(q))
         var inRepo = Boolean((t.repo && t.repo.toLowerCase().includes(q)) || (t.location && t.location.repo && t.location.repo.toLowerCase().includes(q)))
-        var inTags = Boolean(Array.isArray(t.tags) && t.tags.some(function (tag) { return String(tag).toLowerCase().includes(q) }))
+        var inTags = false
+        if (isList(t.tags)) {
+          for (var tgj = 0; tgj < t.tags.length; tgj++) {
+            if (String(t.tags[tgj]).toLowerCase().includes(q)) { inTags = true; break }
+          }
+        }
         var inProf = Boolean(t.profile && cleanProfileName(t.profile).toLowerCase().includes(q))
         return inTitle || inDesc || inRepo || inTags || inProf
       })
@@ -1532,17 +2079,267 @@ function searchTags(store, query, archive) {
   })
 }
 
+var MAX_CONTEXT_PROFILES = 64
+var MAX_CONTEXT_KEY_LENGTH = 512
+
 /**
- * Resolves the intelligent default profile using a 3-tier hierarchy:
- * 1. Last profile used for this location (matching repo or localPath), or matching candidate name
- * 2. Last profile used globally across the store (by latest task activity)
- * 3. Default fallback (store.activeProfile || "personal")
+ * Checks if a filesystem path targets a sensitive, credential, system, or root/home
+ * directory that must never be persisted or matched in contextProfiles.
+ * Rejects control characters and path traversal ("..") segments.
+ * @param {string|null|undefined} rawPath
+ * @returns {boolean}
+ */
+function isSensitiveContextPath(rawPath) {
+  if (typeof rawPath !== "string") return true
+  var p = rawPath.trim()
+  if (!p || p.length > MAX_CONTEXT_KEY_LENGTH) return true
+  if (/[\x00-\x1f\x7f]/.test(p)) return true
+
+  var parts = p.split("/")
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i] === "..") return true
+  }
+
+  p = p.replace(/\/+$/, "") || "/"
+  var lower = p.toLowerCase()
+
+  if (lower === "~" || lower === "/" || lower === "/root" || lower === "/etc" ||
+      lower === "/var" || lower === "/tmp" || lower === "/dev" ||
+      lower === "/proc" || lower === "/sys" || lower === "/home" || lower === "/users") {
+    return true
+  }
+  if (/^\/(home|users)\/[^/]+$/.test(lower)) {
+    return true
+  }
+  if (lower.indexOf("/etc/") === 0 || lower.indexOf("/root/") === 0 ||
+      lower.indexOf("/var/") === 0 || lower.indexOf("/tmp/") === 0 ||
+      lower.indexOf("/dev/") === 0 || lower.indexOf("/proc/") === 0 ||
+      lower.indexOf("/sys/") === 0) {
+    return true
+  }
+
+  var sensitiveSuffixes = [
+    "/.ssh", "/.gnupg", "/.aws", "/.password-store",
+    "/.local/share/keyrings", "/.pki", "/.docker", "/.kube", "/.netrc"
+  ]
+  for (var s = 0; s < sensitiveSuffixes.length; s++) {
+    var suf = sensitiveSuffixes[s]
+    if (lower === ("~" + suf) || lower.indexOf("~" + suf + "/") === 0) {
+      return true
+    }
+    if (lower.endsWith(suf) || lower.indexOf(suf + "/") !== -1) {
+      return true
+    }
+  }
+  return false
+}
+
+/**
+ * Normalizes a localPath (optionally stripping a known subpath to obtain the workspace root).
+ * Returns null if invalid, root/home, or sensitive.
+ * @param {string|null|undefined} localPath
+ * @param {string|null|undefined} [subpath]
+ * @returns {string|null}
+ */
+function normalizeContextRootPath(localPath, subpath) {
+  if (typeof localPath !== "string") return null
+  var p = localPath.trim().replace(/\/+$/, "")
+  if (!p) return null
+  if (typeof subpath === "string" && subpath.trim()) {
+    var cleanSub = subpath.trim().replace(/^\/+/, "").replace(/\/+$/, "")
+    if (cleanSub && p.length > cleanSub.length + 1 && p.slice(-(cleanSub.length + 1)) === "/" + cleanSub) {
+      p = p.slice(0, -(cleanSub.length + 1)).replace(/\/+$/, "")
+    }
+  }
+  if (isSensitiveContextPath(p)) return null
+  return p
+}
+
+/**
+ * Sanitizes a context repo identifier (e.g. "Tablerase/omarchy-ardoise" -> "tablerase/omarchy-ardoise").
+ * Returns null if invalid or unsafe.
+ * @param {string|null|undefined} repo
+ * @returns {string|null}
+ */
+function normalizeContextRepo(repo) {
+  if (typeof repo !== "string") return null
+  var r = repo.trim().toLowerCase().replace(/^\/+/, "").replace(/\/+$/, "")
+  if (!r || r.length > MAX_CONTEXT_KEY_LENGTH) return null
+  if (/[\x00-\x1f\x7f]/.test(r)) return null
+  var parts = r.split("/")
+  for (var i = 0; i < parts.length; i++) {
+    if (parts[i] === "..") return null
+  }
+  return r
+}
+
+/**
+ * Validates and canonicalizes a contextProfiles map key.
+ * Only permits "repo:<id>" or "path:<safe-path>" keys (immune to prototype pollution).
+ * @param {string} rawKey
+ * @returns {string|null}
+ */
+function sanitizeContextKey(rawKey) {
+  if (typeof rawKey !== "string" || rawKey.length === 0 || rawKey.length > MAX_CONTEXT_KEY_LENGTH + 5) {
+    return null
+  }
+  if (rawKey.indexOf("repo:") === 0) {
+    var r = normalizeContextRepo(rawKey.slice(5))
+    return r ? ("repo:" + r) : null
+  }
+  if (rawKey.indexOf("path:") === 0) {
+    var p = normalizeContextRootPath(rawKey.slice(5))
+    return p ? ("path:" + p) : null
+  }
+  return null
+}
+
+/**
+ * Computes the canonical contextProfiles storage key for a TaskLocation.
+ * Prefers cross-device "repo:<repo>" when present; falls back to "path:<rootPath>".
+ * @param {TaskLocation|null|undefined} location
+ * @returns {string|null}
+ */
+function getContextKey(location) {
+  if (!location || typeof location !== "object") return null
+  var repo = normalizeContextRepo(location.repo)
+  if (repo) return "repo:" + repo
+  var rootPath = normalizeContextRootPath(location.localPath, location.subpath)
+  if (rootPath) return "path:" + rootPath
+  return null
+}
+
+/**
+ * Normalizes and caps a contextProfiles MRU map (max MAX_CONTEXT_PROFILES entries).
+ * Uses null-prototype staging to prevent prototype pollution, returning a JSON-safe object.
+ * @param {any} rawMap
+ * @returns {Record<string, ContextProfileEntry>}
+ */
+function normalizeContextProfiles(rawMap) {
+  if (!rawMap || typeof rawMap !== "object" || isList(rawMap)) return {}
+  /** @type {Record<string, { key: string, profile: string, updatedAt: number }>} */
+  var dedup = Object.create(null)
+  var keys = Object.keys(rawMap)
+  for (var i = 0; i < keys.length; i++) {
+    var rawKey = keys[i]
+    var key = sanitizeContextKey(rawKey)
+    if (!key) continue
+    var rawVal = rawMap[rawKey]
+    if (!rawVal || typeof rawVal !== "object" || isList(rawVal)) continue
+    var prof = cleanProfileName(rawVal.profile)
+    if (!prof || prof === "all") continue
+    var ts = (typeof rawVal.updatedAt === "number" && isFinite(rawVal.updatedAt) && rawVal.updatedAt > 0)
+      ? Math.floor(rawVal.updatedAt)
+      : 0
+    if (!dedup[key] || ts > dedup[key].updatedAt) {
+      dedup[key] = { key: key, profile: prof, updatedAt: ts }
+    }
+  }
+  /** @type {Array<{ key: string, profile: string, updatedAt: number }>} */
+  var entries = []
+  for (var dk in dedup) {
+    entries.push(dedup[dk])
+  }
+  entries.sort(function (a, b) {
+    if (b.updatedAt !== a.updatedAt) return b.updatedAt - a.updatedAt
+    return a.key.localeCompare(b.key)
+  })
+  if (entries.length > MAX_CONTEXT_PROFILES) {
+    entries = entries.slice(0, MAX_CONTEXT_PROFILES)
+  }
+  /** @type {Record<string, ContextProfileEntry>} */
+  var out = {}
+  for (var j = 0; j < entries.length; j++) {
+    out[entries[j].key] = {
+      profile: entries[j].profile,
+      updatedAt: entries[j].updatedAt
+    }
+  }
+  return out
+}
+
+/**
+ * Backfills a contextProfiles MRU map from an existing list of tasks during
+ * seamless zero-touch migration from older stores that lack contextProfiles.
+ * @param {Task[]} todos
+ * @returns {Record<string, ContextProfileEntry>}
+ */
+function seedContextProfilesFromTodos(todos) {
+  if (!isList(todos) || todos.length === 0) return {}
+  /** @type {Record<string, ContextProfileEntry>} */
+  var staged = Object.create(null)
+  for (var i = 0; i < todos.length; i++) {
+    var t = todos[i]
+    if (!t || !t.location || !t.profile) continue
+    var key = getContextKey(t.location)
+    if (!key) continue
+    var prof = cleanProfileName(t.profile)
+    if (!prof || prof === "all") continue
+    var ts = Number(t.updatedAt || t.createdAt || 0)
+    if (!isFinite(ts) || ts < 0) ts = 0
+    if (!staged[key] || ts > staged[key].updatedAt) {
+      staged[key] = { profile: prof, updatedAt: Math.floor(ts) }
+    }
+  }
+  return normalizeContextProfiles(staged)
+}
+
+/**
+ * Records a profile choice for a location into a cloned store's contextProfiles map.
+ * @param {TodoStoreData} s
+ * @param {TaskLocation|null|undefined} location
+ * @param {string} profile
+ * @param {number} [timestamp]
+ */
+function recordContextProfile(s, location, profile, timestamp) {
+  if (!s || !location) return
+  var key = getContextKey(location)
+  if (!key) return
+  var prof = cleanProfileName(profile)
+  if (!prof || prof === "all") return
+  var ts = (typeof timestamp === "number" && isFinite(timestamp) && timestamp > 0)
+    ? Math.floor(timestamp)
+    : Date.now()
+  var current = normalizeContextProfiles(s.contextProfiles)
+  current[key] = { profile: prof, updatedAt: ts }
+  s.contextProfiles = normalizeContextProfiles(current)
+}
+
+/**
+ * Returns non-sensitive ancestor directory paths from nearest parent upward.
+ * @param {string|null|undefined} rootPath
+ * @returns {string[]}
+ */
+function getContextAncestorPaths(rootPath) {
+  if (!rootPath || typeof rootPath !== "string") return []
+  /** @type {string[]} */
+  var ancestors = []
+  var cur = rootPath
+  for (var depth = 0; depth < 16; depth++) {
+    var slashIdx = cur.lastIndexOf("/")
+    if (slashIdx <= 0) break
+    cur = cur.slice(0, slashIdx)
+    if (isSensitiveContextPath(cur)) break
+    ancestors.push(cur)
+  }
+  return ancestors
+}
+
+/**
+ * Resolves the default profile for a newly opened Quick Add modal using a context-aware MRU hierarchy:
+ * - No workspace context: store.activeProfile || "personal"
+ * - Tier 1a: Persisted contextProfiles MRU (exact repo -> exact root path -> nearest ancestor path)
+ * - Tier 1b: Existing task history fallback (active store.todos, then archiveStore.archived)
+ * - Tier 1c: Direct name match (repo name, repo owner, repoName, or folder basename in store.profiles)
+ * - Tier 2: Latest workspace MRU / task activity globally across the store
+ * - Tier 3: Default fallback (store.activeProfile || "personal")
  *
  * @param {TodoStoreData|null|undefined} store
- * @param {TaskLocation|{ repo?: string|null, localPath?: string|null, repoName?: string|null }|null|undefined} [context]
+ * @param {TaskLocation|{ repo?: string|null, localPath?: string|null, subpath?: string|null, repoName?: string|null }|null|undefined} [context]
+ * @param {ArchiveData|null|undefined} [archiveStore]
  * @returns {string}
  */
-function resolveDefaultProfile(store, context) {
+function resolveDefaultProfile(store, context, archiveStore) {
   var def = (store && store.activeProfile) ? cleanProfileName(store.activeProfile) : "personal"
   if (!store || !Array.isArray(store.todos)) return def
 
@@ -1553,23 +2350,45 @@ function resolveDefaultProfile(store, context) {
     return def
   }
 
-  // Tier 1: Check tasks with matching location context (most recent first)
-  var matchRepo = context.repo ? String(context.repo).toLowerCase().trim() : null
-  var matchPath = context.localPath ? String(context.localPath).trim() : null
+  var matchRepo = normalizeContextRepo(context.repo)
+  var matchRootPath = normalizeContextRootPath(context.localPath, context.subpath)
+  var rawMatchPath = context.localPath ? String(context.localPath).trim().replace(/\/+$/, "") : null
 
+  // Tier 1a: Persisted contextProfiles MRU (exact repo -> exact root path -> nearest ancestor)
+  var ctxMap = normalizeContextProfiles(store.contextProfiles)
+  if (matchRepo && Object.prototype.hasOwnProperty.call(ctxMap, "repo:" + matchRepo)) {
+    return ctxMap["repo:" + matchRepo].profile
+  }
+  if (matchRootPath && Object.prototype.hasOwnProperty.call(ctxMap, "path:" + matchRootPath)) {
+    return ctxMap["path:" + matchRootPath].profile
+  }
+  if (matchRootPath) {
+    var ancestors = getContextAncestorPaths(matchRootPath)
+    for (var ai = 0; ai < ancestors.length; ai++) {
+      var ancKey = "path:" + ancestors[ai]
+      if (Object.prototype.hasOwnProperty.call(ctxMap, ancKey)) {
+        return ctxMap[ancKey].profile
+      }
+    }
+  }
+
+  // Tier 1b: Check active tasks (then archived tasks) with matching location context (most recent first)
   var latestLocTime = -1
   var latestLocProfile = null
 
   for (var i = 0; i < store.todos.length; i++) {
     var t = store.todos[i]
     if (t && t.location) {
-      var tRepo = t.location.repo ? String(t.location.repo).toLowerCase().trim() : null
-      var tPath = t.location.localPath ? String(t.location.localPath).trim() : null
+      var tRepo = normalizeContextRepo(t.location.repo)
+      var tRootPath = normalizeContextRootPath(t.location.localPath, t.location.subpath)
+      var tRawPath = t.location.localPath ? String(t.location.localPath).trim().replace(/\/+$/, "") : null
 
       var isMatch = false
       if (matchRepo && tRepo && matchRepo === tRepo) {
         isMatch = true
-      } else if (matchPath && tPath && matchPath === tPath) {
+      } else if (matchRootPath && tRootPath && matchRootPath === tRootPath) {
+        isMatch = true
+      } else if (rawMatchPath && tRawPath && rawMatchPath === tRawPath && !isSensitiveContextPath(rawMatchPath)) {
         isMatch = true
       }
 
@@ -1587,7 +2406,40 @@ function resolveDefaultProfile(store, context) {
     return latestLocProfile
   }
 
-  // Tier 1b: If no existing tasks for this location, check if repo or repoName directly matches a known profile
+  if (archiveStore && isList(archiveStore.archived)) {
+    var latestArchTime = -1
+    var latestArchProfile = null
+    for (var ar = 0; ar < archiveStore.archived.length; ar++) {
+      var at = archiveStore.archived[ar]
+      if (at && at.location) {
+        var aRepo = normalizeContextRepo(at.location.repo)
+        var aRootPath = normalizeContextRootPath(at.location.localPath, at.location.subpath)
+        var aRawPath = at.location.localPath ? String(at.location.localPath).trim().replace(/\/+$/, "") : null
+
+        var aMatch = false
+        if (matchRepo && aRepo && matchRepo === aRepo) {
+          aMatch = true
+        } else if (matchRootPath && aRootPath && matchRootPath === aRootPath) {
+          aMatch = true
+        } else if (rawMatchPath && aRawPath && rawMatchPath === aRawPath && !isSensitiveContextPath(rawMatchPath)) {
+          aMatch = true
+        }
+
+        if (aMatch && at.profile) {
+          var aTime = Number(at.completedAt || at.createdAt || 0)
+          if (aTime > latestArchTime) {
+            latestArchTime = aTime
+            latestArchProfile = cleanProfileName(at.profile)
+          }
+        }
+      }
+    }
+    if (latestArchProfile) {
+      return latestArchProfile
+    }
+  }
+
+  // Tier 1c: If no existing history for this location, check if repo, owner, repoName, or folder basename matches a known profile
   if (Array.isArray(store.profiles)) {
     var candidates = []
     if (context.repo) {
@@ -1598,6 +2450,13 @@ function resolveDefaultProfile(store, context) {
     if (context.repoName) {
       candidates.push(cleanProfileName(context.repoName))
     }
+    if (matchRootPath) {
+      var pathParts = matchRootPath.split("/")
+      var folderBase = pathParts[pathParts.length - 1]
+      if (folderBase) {
+        candidates.push(cleanProfileName(folderBase))
+      }
+    }
     for (var c = 0; c < candidates.length; c++) {
       var cand = candidates[c]
       if (cand && store.profiles.indexOf(cand) !== -1) {
@@ -1606,10 +2465,19 @@ function resolveDefaultProfile(store, context) {
     }
   }
 
-  // Tier 2: Inside an unrecognized workspace without prior tasks/matching profiles:
-  // Fall back to the last profile used globally across all tasks (by latest activity timestamp)
+  // Tier 2: Inside an unrecognized workspace without prior history/matching profiles:
+  // Fall back to the most recently used workspace profile (contextProfiles MRU or latest task activity)
   var latestGlobalTime = -1
   var latestGlobalProfile = null
+
+  var ctxKeys = Object.keys(ctxMap)
+  for (var ck = 0; ck < ctxKeys.length; ck++) {
+    var entry = ctxMap[ctxKeys[ck]]
+    if (entry && entry.profile && entry.updatedAt > latestGlobalTime) {
+      latestGlobalTime = entry.updatedAt
+      latestGlobalProfile = cleanProfileName(entry.profile)
+    }
+  }
 
   for (var j = 0; j < store.todos.length; j++) {
     var task = store.todos[j]
@@ -1730,14 +2598,34 @@ function getSortedProfiles(store, onlyActive, currentFilter) {
 }
 
 /**
- * Checks whether a task is overdue (reminder date is past now and not completed).
+ * Checks whether a task is overdue.
+ * Due date takes primary precedence; if no due date is set, falls back to reminder.
  * @param {Task|null|undefined} task
+ * @param {number} [customNow]
  * @returns {boolean}
  */
-function isOverdue(task) {
-  if (!task || task.done || !task.reminder) return false
-  var time = new Date(task.reminder).getTime()
-  return !isNaN(time) && time < Date.now()
+function isOverdue(task, customNow) {
+  if (!task || task.done) return false
+  var now = typeof customNow === "number" ? customNow : Date.now()
+  if (task.dueDate) {
+    var dueTime = new Date(task.dueDate).getTime()
+    return !isNaN(dueTime) && dueTime < now
+  }
+  if (isList(task.reminders) && task.reminders.length > 0) {
+    var earliest = Infinity
+    for (var i = 0; i < task.reminders.length; i++) {
+      var rItem = task.reminders[i]
+      var rTimeStr = (rItem && typeof rItem === "object") ? rItem.time : String(rItem || "")
+      var rt = new Date(rTimeStr).getTime()
+      if (!isNaN(rt) && rt < earliest) earliest = rt
+    }
+    return earliest !== Infinity && earliest < now
+  }
+  if (task.reminder) {
+    var time = new Date(task.reminder).getTime()
+    return !isNaN(time) && time < now
+  }
+  return false
 }
 
 /**
@@ -1802,7 +2690,7 @@ function getTaskUrgencyBreakdown(store, customNow) {
     nextDueDiff: ""
   }
 
-  if (!store || !Array.isArray(store.todos)) return result
+  if (!store || !isList(store.todos)) return result
 
   var minOverdueTime = Infinity
   var minFutureTime = Infinity
@@ -1812,12 +2700,22 @@ function getTaskUrgencyBreakdown(store, customNow) {
     if (t.done) continue
     result.total++
 
-    if (!t.reminder) {
-      result.noReminder++
-      continue
+    var time = NaN
+    if (t.dueDate) {
+      time = new Date(t.dueDate).getTime()
+    } else if (isList(t.reminders) && t.reminders.length > 0) {
+      var minR = Infinity
+      for (var r = 0; r < t.reminders.length; r++) {
+        var rItem = t.reminders[r]
+        var rTimeStr = (rItem && typeof rItem === "object") ? rItem.time : String(rItem || "")
+        var rt = new Date(rTimeStr).getTime()
+        if (!isNaN(rt) && rt < minR) minR = rt
+      }
+      if (minR !== Infinity) time = minR
+    } else if (t.reminder) {
+      time = new Date(t.reminder).getTime()
     }
 
-    var time = new Date(t.reminder).getTime()
     if (isNaN(time)) {
       result.noReminder++
       continue
@@ -1940,17 +2838,33 @@ function getArdoiseIconState(store, customNow) {
  * @returns {Task[]}
  */
 function pendingReminders(store) {
-  if (!store || !Array.isArray(store.todos)) return []
+  if (!store || !isList(store.todos)) return []
   var now = Date.now()
   /** @type {Task[]} */
   var due = []
   for (var i = 0; i < store.todos.length; i++) {
     var t = store.todos[i]
-    if (!t.done && t.reminder && !t.notified) {
-      var time = new Date(t.reminder).getTime()
-      if (!isNaN(time) && time <= now) {
-        due.push(t)
+    if (t.done) continue
+    var hasDueReminder = false
+    if (isList(t.reminders) && t.reminders.length > 0) {
+      for (var r = 0; r < t.reminders.length; r++) {
+        var rem = t.reminders[r]
+        if (!rem.notified) {
+          var time = new Date(rem.time).getTime()
+          if (!isNaN(time) && time <= now) {
+            hasDueReminder = true
+            break
+          }
+        }
       }
+    } else if (t.reminder && !t.notified) {
+      var rTime = new Date(t.reminder).getTime()
+      if (!isNaN(rTime) && rTime <= now) {
+        hasDueReminder = true
+      }
+    }
+    if (hasDueReminder) {
+      due.push(t)
     }
   }
   return due
@@ -1958,16 +2872,25 @@ function pendingReminders(store) {
 
 /**
  * Formats a reminder ISO string into a friendly user-facing label.
+ * Uses explicit month names (MONTH_NAMES_SHORT) instead of toLocaleDateString(undefined, {...})
+ * so Qt6/QV4 never ignores Intl options or renders ambiguous numeric dates, and never
+ * prefixes reminders with "Due " (which is reserved for dueDate).
  * @param {string|null|undefined} reminderStr
+ * @param {Date|number|string} [baseDate]
  * @returns {string}
  */
-function formatReminder(reminderStr) {
+function formatReminder(reminderStr, baseDate) {
   if (!reminderStr) return ""
   var d = new Date(reminderStr)
   if (isNaN(d.getTime())) return ""
 
   var now = new Date()
-  var diff = d.getTime() - now.getTime()
+  if (baseDate instanceof Date && !isNaN(baseDate.getTime())) now = new Date(baseDate.getTime())
+  else if (typeof baseDate === "number" && !isNaN(baseDate)) now = new Date(baseDate)
+  else if (typeof baseDate === "string" && baseDate.length > 0) {
+    var pb = new Date(baseDate)
+    if (!isNaN(pb.getTime())) now = pb
+  }
 
   var timeStr = (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" +
     (d.getMinutes() < 10 ? "0" : "") + d.getMinutes()
@@ -1980,15 +2903,370 @@ function formatReminder(reminderStr) {
     return timeStr
   }
 
-  if (diff < 0) {
-    return "Due " + d.toLocaleDateString(undefined, { month: "short", day: "numeric" })
-  }
-
   if (isTomorrow) {
     return "Tomorrow " + timeStr
   }
 
-  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" }) + " " + timeStr
+  var monthName = MONTH_NAMES_SHORT[d.getMonth()] || "Month"
+  var yearSuffix = (d.getFullYear() !== now.getFullYear()) ? (" " + d.getFullYear()) : ""
+  return monthName + " " + d.getDate() + yearSuffix + " " + timeStr
+}
+
+/**
+ * Formats a due date ISO string into a friendly user-facing label.
+ * @param {string|null|undefined} dueDateStr
+ * @param {Date|number|string} [baseDate]
+ * @returns {string}
+ */
+function formatDueDate(dueDateStr, baseDate) {
+  if (!dueDateStr) return ""
+  var d = new Date(dueDateStr)
+  if (isNaN(d.getTime())) return ""
+
+  var now = new Date()
+  if (baseDate instanceof Date && !isNaN(baseDate.getTime())) now = new Date(baseDate.getTime())
+  else if (typeof baseDate === "number" && !isNaN(baseDate)) now = new Date(baseDate)
+  else if (typeof baseDate === "string" && baseDate.length > 0) {
+    var pb = new Date(baseDate)
+    if (!isNaN(pb.getTime())) now = pb
+  }
+
+  var midnightNow = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  var midnightDue = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  var dayDiff = Math.round((midnightDue - midnightNow) / 86400000)
+
+  var hasExplicitTime = !(d.getHours() === 0 && d.getMinutes() === 0 && d.getSeconds() === 0) &&
+                        !(d.getHours() === 23 && d.getMinutes() === 59 && d.getSeconds() === 59)
+  var timeStr = (d.getHours() < 10 ? "0" : "") + d.getHours() + ":" +
+    (d.getMinutes() < 10 ? "0" : "") + d.getMinutes()
+
+  if (dayDiff === 0) {
+    return hasExplicitTime ? ("Today " + timeStr) : "Today"
+  }
+  if (dayDiff === 1) {
+    return hasExplicitTime ? ("Tomorrow " + timeStr) : "Tomorrow"
+  }
+  if (dayDiff === -1) {
+    return hasExplicitTime ? ("Yesterday " + timeStr) : "Yesterday"
+  }
+  if (dayDiff < -1) {
+    var overdueDays = Math.abs(dayDiff)
+    return overdueDays + "d overdue"
+  }
+
+  var dayName = DAY_NAMES_SHORT[d.getDay()] || "Day"
+  var monthName = MONTH_NAMES_SHORT[d.getMonth()] || "Month"
+  var yearSuffix = (d.getFullYear() !== now.getFullYear()) ? (" " + d.getFullYear()) : ""
+  var dateStr = (dayDiff < 7 ? dayName + ", " : "") + monthName + " " + d.getDate() + yearSuffix
+  return hasExplicitTime ? (dateStr + " " + timeStr) : dateStr
+}
+
+/**
+ * Extracts normalized, valid-timestamp reminder entries from a task, supporting
+ * both native JS Arrays and Qt6/QV4 QVariantList sequences, plus legacy scalar `reminder`.
+ * @param {Task|null|undefined} task
+ * @returns {Array<{ id: string, time: string, notified: boolean, ms: number }>}
+ */
+function getEffectiveReminders(task) {
+  if (!task || typeof task !== "object") return []
+  /** @type {Array<{ id: string, time: string, notified: boolean, ms: number }>} */
+  var out = []
+  if (isList(task.reminders) && task.reminders.length > 0) {
+    for (var i = 0; i < task.reminders.length; i++) {
+      var item = task.reminders[i]
+      if (!item) continue
+      var timeStr = (typeof item === "object") ? (item.time ? String(item.time) : "") : String(item)
+      if (!timeStr) continue
+      var ms = new Date(timeStr).getTime()
+      if (isNaN(ms)) continue
+      out.push({
+        id: (typeof item === "object" && item.id) ? String(item.id) : ("rem_" + task.id + "_" + i),
+        time: timeStr,
+        notified: (typeof item === "object") ? Boolean(item.notified) : Boolean(task.notified),
+        ms: ms
+      })
+    }
+  } else if (task.reminder) {
+    var legacyStr = String(task.reminder)
+    var legacyMs = new Date(legacyStr).getTime()
+    if (!isNaN(legacyMs)) {
+      out.push({
+        id: "rem_" + task.id + "_0",
+        time: legacyStr,
+        notified: Boolean(task.notified),
+        ms: legacyMs
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * Checks whether a task is due today (not done, not overdue).
+ * Due date takes primary precedence (matching isOverdue & getTaskUrgencyBreakdown);
+ * only falls back to reminders[] / reminder when no dueDate is set.
+ * @param {Task|null|undefined} task
+ * @param {Date|number|string} [customNow]
+ * @returns {boolean}
+ */
+function isTaskDueToday(task, customNow) {
+  if (!task || task.done) return false
+  var now = new Date()
+  if (typeof customNow === "number" && !isNaN(customNow)) now = new Date(customNow)
+  else if (customNow instanceof Date && !isNaN(customNow.getTime())) now = new Date(customNow.getTime())
+  else if (typeof customNow === "string" && customNow.length > 0) {
+    var pn = new Date(customNow)
+    if (!isNaN(pn.getTime())) now = pn
+  }
+  var nowMs = now.getTime()
+  if (isOverdue(task, nowMs)) return false
+  var todayStr = now.toDateString()
+
+  if (task.dueDate) {
+    var dd = new Date(task.dueDate)
+    return !isNaN(dd.getTime()) && dd.toDateString() === todayStr
+  }
+
+  var rems = getEffectiveReminders(task)
+  for (var i = 0; i < rems.length; i++) {
+    if (new Date(rems[i].ms).toDateString() === todayStr) return true
+  }
+  return false
+}
+
+/**
+ * Resolves visual urgency state strictly for a task's dueDate chip,
+ * independent of any reminders on the same task.
+ * @param {string|null|undefined} dueDateStr
+ * @param {boolean} [done]
+ * @param {Date|number|string} [customNow]
+ * @returns {{ valid: boolean, isOverdue: boolean, isDueToday: boolean, isUpcoming: boolean }}
+ */
+function getDueDateState(dueDateStr, done, customNow) {
+  if (!dueDateStr) return { valid: false, isOverdue: false, isDueToday: false, isUpcoming: false }
+  var d = new Date(dueDateStr)
+  var ms = d.getTime()
+  if (isNaN(ms)) return { valid: false, isOverdue: false, isDueToday: false, isUpcoming: false }
+  if (done) return { valid: true, isOverdue: false, isDueToday: false, isUpcoming: false }
+
+  var now = new Date()
+  if (typeof customNow === "number" && !isNaN(customNow)) now = new Date(customNow)
+  else if (customNow instanceof Date && !isNaN(customNow.getTime())) now = new Date(customNow.getTime())
+  else if (typeof customNow === "string" && customNow.length > 0) {
+    var pn = new Date(customNow)
+    if (!isNaN(pn.getTime())) now = pn
+  }
+  var nowMs = now.getTime()
+  var isPast = ms < nowMs
+  var isToday = !isPast && d.toDateString() === now.toDateString()
+  return {
+    valid: true,
+    isOverdue: isPast,
+    isDueToday: isToday,
+    isUpcoming: !isPast && !isToday
+  }
+}
+
+/**
+ * Resolves visual state strictly for a task's reminder chip, independent of dueDate
+ * except that past reminders on tasks with an active dueDate (or any notified past reminder)
+ * resolve as `isFired` (muted) so they never compete visually with active deadlines.
+ * @param {Task|null|undefined} task
+ * @param {Date|number|string} [customNow]
+ * @returns {{ hasReminders: boolean, count: number, isOverdue: boolean, isDueToday: boolean, isFired: boolean, isUpcoming: boolean }}
+ */
+function getReminderChipState(task, customNow) {
+  var rems = getEffectiveReminders(task)
+  if (rems.length === 0) {
+    return { hasReminders: false, count: 0, isOverdue: false, isDueToday: false, isFired: false, isUpcoming: false }
+  }
+  if (task && task.done) {
+    return { hasReminders: true, count: rems.length, isOverdue: false, isDueToday: false, isFired: false, isUpcoming: false }
+  }
+
+  var now = new Date()
+  if (typeof customNow === "number" && !isNaN(customNow)) now = new Date(customNow)
+  else if (customNow instanceof Date && !isNaN(customNow.getTime())) now = new Date(customNow.getTime())
+  else if (typeof customNow === "string" && customNow.length > 0) {
+    var pn = new Date(customNow)
+    if (!isNaN(pn.getTime())) now = pn
+  }
+  var nowMs = now.getTime()
+  var todayStr = now.toDateString()
+
+  var hasFuture = false
+  var hasTodayFuture = false
+  var allNotified = true
+
+  for (var i = 0; i < rems.length; i++) {
+    var r = rems[i]
+    if (!r.notified) allNotified = false
+    if (r.ms >= nowMs) {
+      hasFuture = true
+      if (new Date(r.ms).toDateString() === todayStr) {
+        hasTodayFuture = true
+      }
+    }
+  }
+
+  if (hasFuture) {
+    return {
+      hasReminders: true,
+      count: rems.length,
+      isOverdue: false,
+      isDueToday: hasTodayFuture,
+      isFired: false,
+      isUpcoming: !hasTodayFuture
+    }
+  }
+
+  // All reminders are in the past: dim if already notified OR if task has a dueDate;
+  // only escalate to overdue warning when an unnotified past reminder stands alone.
+  var hasDueDate = Boolean(task && task.dueDate && !isNaN(new Date(task.dueDate).getTime()))
+  if (allNotified || hasDueDate) {
+    return {
+      hasReminders: true,
+      count: rems.length,
+      isOverdue: false,
+      isDueToday: false,
+      isFired: true,
+      isUpcoming: false
+    }
+  }
+
+  return {
+    hasReminders: true,
+    count: rems.length,
+    isOverdue: true,
+    isDueToday: false,
+    isFired: false,
+    isUpcoming: false
+  }
+}
+
+/**
+ * Formats a detailed tooltip listing every reminder's formatted timestamp and status
+ * (Scheduled / Fired / Past) for hover inspection on the panel row reminder chip.
+ * @param {Task|null|undefined} task
+ * @param {Date|number|string} [customNow]
+ * @returns {string}
+ */
+function formatReminderTooltip(task, customNow) {
+  var rems = getEffectiveReminders(task)
+  if (rems.length === 0) return ""
+
+  var now = new Date()
+  if (typeof customNow === "number" && !isNaN(customNow)) now = new Date(customNow)
+  else if (customNow instanceof Date && !isNaN(customNow.getTime())) now = new Date(customNow.getTime())
+  else if (typeof customNow === "string" && customNow.length > 0) {
+    var pn = new Date(customNow)
+    if (!isNaN(pn.getTime())) now = pn
+  }
+  var nowMs = now.getTime()
+
+  /**
+   * @param {{ time: string, notified: boolean, ms: number }} r
+   * @returns {string}
+   */
+  function describe(r) {
+    var label = formatReminder(r.time, now)
+    var status = r.ms >= nowMs ? "Scheduled" : (r.notified ? "Fired" : "Past")
+    return label + " (" + status + ")"
+  }
+
+  if (rems.length === 1) {
+    return "Reminder: " + describe(rems[0]) + "\nClick to configure reminders"
+  }
+
+  var lines = [rems.length + " reminders:"]
+  for (var i = 0; i < rems.length; i++) {
+    lines.push("• " + describe(rems[i]))
+  }
+  lines.push("Click to configure reminders")
+  return lines.join("\n")
+}
+
+/**
+ * Formats reminder badge text for task row.
+ * Accepts native JS Arrays as well as QML QVariantList sequences (via isList).
+ * @param {ReminderItem[]|string|null|undefined} reminders
+ * @param {Date|number|string} [baseDate]
+ * @returns {string}
+ */
+function formatReminderBadge(reminders, baseDate) {
+  if (!reminders) return ""
+  if (typeof reminders === "string") return formatReminder(reminders, baseDate)
+  if (!isList(reminders) || reminders.length === 0) return ""
+  if (reminders.length === 1) {
+    var singleItem = reminders[0]
+    var singleTime = (singleItem && typeof singleItem === "object") ? singleItem.time : String(singleItem || "")
+    return formatReminder(singleTime, baseDate)
+  }
+
+  var now = typeof baseDate === "number" ? baseDate : (baseDate instanceof Date ? baseDate.getTime() : Date.now())
+  var nextRemTime = null
+  var minFuture = Infinity
+  var latestPastTime = null
+  var maxPast = -Infinity
+  var validCount = 0
+  for (var i = 0; i < reminders.length; i++) {
+    var rItem = reminders[i]
+    var rTime = (rItem && typeof rItem === "object") ? rItem.time : String(rItem || "")
+    var rt = new Date(rTime).getTime()
+    if (!isNaN(rt)) {
+      validCount++
+      if (rt >= now && rt < minFuture) {
+        minFuture = rt
+        nextRemTime = rTime
+      } else if (rt < now && rt > maxPast) {
+        maxPast = rt
+        latestPastTime = rTime
+      }
+    }
+  }
+  if (validCount === 0) return ""
+  var countOthers = validCount - 1
+  if (nextRemTime) {
+    return countOthers > 0 ? (formatReminder(nextRemTime, baseDate) + " (+" + countOthers + ")") : formatReminder(nextRemTime, baseDate)
+  }
+  if (latestPastTime) {
+    return countOthers > 0 ? (formatReminder(latestPastTime, baseDate) + " (+" + countOthers + ")") : formatReminder(latestPastTime, baseDate)
+  }
+  return ""
+}
+
+/**
+ * Returns preset choices for Due Dates.
+ * @param {Date|number|string} [baseDate]
+ * @returns {ReminderPreset[]}
+ */
+function getDueDatePresets(baseDate) {
+  var now = new Date()
+  if (baseDate instanceof Date && !isNaN(baseDate.getTime())) now = new Date(baseDate.getTime())
+  else if (typeof baseDate === "number" && !isNaN(baseDate)) now = new Date(baseDate)
+  else if (typeof baseDate === "string" && baseDate.length > 0) {
+    var pb = new Date(baseDate)
+    if (!isNaN(pb.getTime())) now = pb
+  }
+
+  var today = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 18, 0, 0, 0)
+  var tomorrow = new Date(today.getTime() + 86400000)
+
+  var day = now.getDay()
+  var daysToFri = (5 - day + 7) % 7
+  if (daysToFri === 0) daysToFri = 7
+  var fri = new Date(today.getTime() + daysToFri * 86400000)
+
+  var daysToMon = (1 - day + 7) % 7
+  if (daysToMon === 0) daysToMon = 7
+  var mon = new Date(today.getTime() + daysToMon * 86400000)
+
+  return [
+    { id: "today", label: "Today", value: today.toISOString() },
+    { id: "tomorrow", label: "Tomorrow", value: tomorrow.toISOString() },
+    { id: "fri", label: (day === 4 || day === 5 ? "Next Fri" : "This Fri"), value: fri.toISOString() },
+    { id: "mon", label: "Next Mon", value: mon.toISOString() }
+  ]
 }
 
 /**
@@ -2519,8 +3797,24 @@ function computePresetReminder(presetIndexOrId, baseDate) {
   return null
 }
 
+var MONTH_NAMES_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+var MONTH_NAMES_LONG = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+var DAY_NAMES_SHORT = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+/**
+ * Returns month name for a given 0-indexed month.
+ * @param {number} monthIndex
+ * @param {boolean} [longFormat]
+ * @returns {string}
+ */
+function getMonthName(monthIndex, longFormat) {
+  var idx = Math.max(0, Math.min(11, Math.floor(monthIndex || 0)))
+  return longFormat ? MONTH_NAMES_LONG[idx] : MONTH_NAMES_SHORT[idx]
+}
+
 /**
  * Formats an ISO reminder date into a user-friendly preview string with relative diff.
+ * Uses month names (e.g. "Fri, Nov 6 at 18:00") so day and month numbers are never ambiguous.
  * @param {string} isoDate
  * @param {Date|number|string} [baseDate]
  * @returns {string}
@@ -2556,17 +3850,53 @@ function formatCustomPreview(isoDate, baseDate) {
   if (isTomorrow) {
     return "Tomorrow at " + timeStr + " (" + rel + ")"
   }
-  var dayStr = target.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })
+  var dayName = DAY_NAMES_SHORT[target.getDay()] || "Day"
+  var monthName = MONTH_NAMES_SHORT[target.getMonth()] || "Month"
+  var dayNum = target.getDate()
+  var yearNum = target.getFullYear()
+  var nowYear = now.getFullYear()
+  var yearSuffix = (yearNum !== nowYear) ? " " + yearNum : ""
+  var dayStr = dayName + ", " + monthName + " " + dayNum + yearSuffix
   return dayStr + " at " + timeStr + " (" + rel + ")"
 }
 
 /**
- * Parses a custom or natural language reminder string into an ISO timestamp and friendly label.
+ * Detects whether the current system or specified locale prefers month-first (US: MM/DD/YYYY)
+ * or day-first (EU/UK/DE/FR/etc.: DD/MM/YYYY).
+ * @param {string} [locale]
+ * @returns {"month-first"|"day-first"}
+ */
+function getLocaleDateOrder(locale) {
+  try {
+    var d = new Date(2026, 0, 22) // Jan 22, 2026: month is 1 (index 0), day is 22
+    var s = locale ? d.toLocaleDateString(locale) : d.toLocaleDateString()
+    var mIdx = s.indexOf("1")
+    var dIdx = s.indexOf("22")
+    if (mIdx !== -1 && dIdx !== -1) {
+      return mIdx < dIdx ? "month-first" : "day-first"
+    }
+  } catch (e) {}
+  return "day-first"
+}
+
+/**
+ * Parses a custom or natural language reminder or date string into an ISO timestamp and friendly label.
+ * Supports:
+ * - Relative durations ("45m", "2h", "1.5h", "3d", "45")
+ * - Day keywords ("tomorrow", "tom", "tonight", "today 16:00")
+ * - Weekdays ("monday", "friday 14:00", "next tuesday")
+ * - Direct date formats with locale awareness ("10/03/2026", "10.03.2026", "10-03-2026", "10/03")
+ * - ISO dates ("2026-10-15 14:00", "2026/10/15")
+ * - Times with European notation ("14h30", "14h", "14:30", "2:30pm", "9am")
+ * - Month names ("oct 15 14:00", "15 oct")
+ * - ISO string fallback
+ *
  * @param {string|null|undefined} input
  * @param {Date|number|string} [baseDate]
+ * @param {{ locale?: string, preserveTime?: boolean, allowPast?: boolean }} [options]
  * @returns {{ iso: string, label: string }|null}
  */
-function parseCustomReminder(input, baseDate) {
+function parseCustomReminder(input, baseDate, options) {
   if (!input) return null
   var raw = String(input).trim()
   if (!raw) return null
@@ -2624,24 +3954,36 @@ function parseCustomReminder(input, baseDate) {
   }
 
   /**
+   * Parses time portion supporting: "14:30", "14.30", "14h30", "14h", "2:30pm", "9am", "at 17:00"
    * @param {string} timeStr
    * @returns {{ hours: number, minutes: number }|null}
    */
   function parseTimePart(timeStr) {
     if (!timeStr) return null
-    var t = timeStr.trim().toLowerCase()
-    var tm = t.match(/^(\d{1,2})(?::(\d{2}))?\s*(am|pm)?$/)
+    var t = timeStr.trim().toLowerCase().replace(/^at\s+/, "")
+    var tm = t.match(/^(\d{1,2})(?:[:.hH](\d{2}))?\s*(h)?\s*(am|pm)?$/i)
     if (!tm) return null
     var hh = Number(tm[1])
     var mm = tm[2] ? Number(tm[2]) : 0
-    var ampm = tm[3]
+    var ampm = (tm[4] || "").toLowerCase()
     if (ampm === "pm" && hh < 12) hh += 12
     if (ampm === "am" && hh === 12) hh = 0
     if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return null
     return { hours: hh, minutes: mm }
   }
 
-  // 4. Day keyword + time (e.g. "tomorrow 14:00", "today 5pm", "tom 9am")
+  // Helper to resolve default hours/minutes when omitted from date string
+  function getDefaultTime() {
+    if (options && options.defaultTime && typeof options.defaultTime.hours === "number") {
+      return { hours: options.defaultTime.hours, minutes: options.defaultTime.minutes || 0 }
+    }
+    if (options && options.preserveTime && baseDate instanceof Date && !isNaN(baseDate.getTime())) {
+      return { hours: baseDate.getHours(), minutes: baseDate.getMinutes() }
+    }
+    return { hours: 9, minutes: 0 }
+  }
+
+  // 4. Day keyword + time (e.g. "tomorrow 14:00", "today 5pm", "tom 9am", "today at 16h30")
   var dayKeyMatch = str.match(/^(today|tomorrow|tom)\s+(.+)$/)
   if (dayKeyMatch) {
     var dayWord = dayKeyMatch[1]
@@ -2660,7 +4002,162 @@ function parseCustomReminder(input, baseDate) {
     }
   }
 
-  // 5. Plain time of day (e.g. "14:30", "9:00", "9am", "5:30pm", "21:15")
+  // 5. Weekday target (e.g. "monday", "friday 14:00", "next tuesday 9am", "thu 18h30")
+  var weekDays = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+  var shortDays = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"]
+  var dayRegex = "(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday|sun|mon|tue|wed|thu|fri|sat)"
+  var weekMatch = str.match(new RegExp("^(?:(next)\\s+)?(" + dayRegex + ")(?:\\s+(.+))?$"))
+  if (weekMatch) {
+    var isNext = Boolean(weekMatch[1])
+    var dayName = weekMatch[2]
+    var timeStr = weekMatch[3]
+    var targetDayIdx = weekDays.indexOf(dayName)
+    if (targetDayIdx === -1) targetDayIdx = shortDays.indexOf(dayName)
+    if (targetDayIdx !== -1) {
+      var tpWeek = timeStr ? parseTimePart(timeStr) : getDefaultTime()
+      if (tpWeek) {
+        var currentDayIdx = now.getDay()
+        var diff = targetDayIdx - currentDayIdx
+        if (diff <= 0 || isNext) diff += 7
+        var dWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() + diff, tpWeek.hours, tpWeek.minutes, 0, 0)
+        var isoWeek = dWeek.toISOString()
+        return { iso: isoWeek, label: formatCustomPreview(isoWeek, now) }
+      }
+    }
+  }
+
+  // 6. Direct date: Year-first YYYY-MM-DD or YYYY/MM/DD or YYYY.MM.DD [time]
+  var ymdMatch = str.match(/^(\d{4})[\/\-\.](\d{1,2})[\/\-\.](\d{1,2})(?:[ ,t]+(.+))?$/)
+  if (ymdMatch) {
+    var ymdYear = Number(ymdMatch[1])
+    var ymdMonth = Number(ymdMatch[2]) - 1
+    var ymdDay = Number(ymdMatch[3])
+    var ymdTime = ymdMatch[4] ? parseTimePart(ymdMatch[4]) : getDefaultTime()
+    if (ymdTime && ymdMonth >= 0 && ymdMonth <= 11 && ymdDay >= 1 && ymdDay <= 31) {
+      var dYmd = new Date(ymdYear, ymdMonth, ymdDay, ymdTime.hours, ymdTime.minutes, 0, 0)
+      if (!isNaN(dYmd.getTime())) {
+        var isoYmd = dYmd.toISOString()
+        return { iso: isoYmd, label: formatCustomPreview(isoYmd, now) }
+      }
+    }
+  }
+
+  // 7. Direct date: Day/Month/Year or Month/Day/Year (e.g. "10/03/2026", "10.03.2026", "10-03-2026", "10/03/26")
+  var dmyMatch = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})[\/\-\.](\d{2,4})(?:[ ,t]+(.+))?$/)
+  if (dmyMatch) {
+    var n1 = Number(dmyMatch[1])
+    var n2 = Number(dmyMatch[2])
+    var dmyYear = Number(dmyMatch[3])
+    if (dmyYear < 100) dmyYear += 2000
+    var dmyTime = dmyMatch[4] ? parseTimePart(dmyMatch[4]) : getDefaultTime()
+    if (dmyTime) {
+      var resDay = 0
+      var resMonth = 0
+      if (n1 > 12 && n2 <= 12) {
+        // Unambiguous day-first: DD/MM/YYYY
+        resDay = n1
+        resMonth = n2 - 1
+      } else if (n2 > 12 && n1 <= 12) {
+        // Unambiguous month-first: MM/DD/YYYY
+        resMonth = n1 - 1
+        resDay = n2
+      } else if (n1 <= 12 && n2 <= 12) {
+        // Ambiguous: resolve using locale date order
+        var order = getLocaleDateOrder(options && options.locale)
+        // If no explicit locale was passed, use contextual disambiguation:
+        if (!options || !options.locale) {
+          var candDmy = new Date(dmyYear, n2 - 1, n1, dmyTime.hours, dmyTime.minutes, 0, 0)
+          var candMdy = new Date(dmyYear, n1 - 1, n2, dmyTime.hours, dmyTime.minutes, 0, 0)
+          var dmyFuture = candDmy.getTime() > now.getTime()
+          var mdyFuture = candMdy.getTime() > now.getTime()
+          var hasEuropeanTime = dmyMatch[4] && /[hH]/.test(dmyMatch[4])
+          var hasDotSeparator = str.indexOf(".") !== -1
+          if (hasEuropeanTime || hasDotSeparator) {
+            order = "day-first"
+          } else if (!options || !options.allowPast) {
+            if (dmyFuture && !mdyFuture) {
+              order = "day-first"
+            } else if (mdyFuture && !dmyFuture) {
+              order = "month-first"
+            }
+          }
+        }
+        if (order === "month-first") {
+          resMonth = n1 - 1
+          resDay = n2
+        } else {
+          resDay = n1
+          resMonth = n2 - 1
+        }
+      }
+      if (resDay >= 1 && resDay <= 31 && resMonth >= 0 && resMonth <= 11) {
+        var dDmy = new Date(dmyYear, resMonth, resDay, dmyTime.hours, dmyTime.minutes, 0, 0)
+        if (!isNaN(dDmy.getTime())) {
+          var isoDmy = dDmy.toISOString()
+          return { iso: isoDmy, label: formatCustomPreview(isoDmy, now) }
+        }
+      }
+    }
+  }
+
+  // 8. Short date without year: "10/03", "10.03", "10-03" [time]
+  var shortDateMatch = str.match(/^(\d{1,2})[\/\-\.](\d{1,2})(?:[ ,t]+(.+))?$/)
+  if (shortDateMatch) {
+    var sn1 = Number(shortDateMatch[1])
+    var sn2 = Number(shortDateMatch[2])
+    var shortTime = shortDateMatch[3] ? parseTimePart(shortDateMatch[3]) : getDefaultTime()
+    if (shortTime) {
+      var sDay = 0
+      var sMonth = 0
+      if (sn1 > 12 && sn2 <= 12) {
+        sDay = sn1
+        sMonth = sn2 - 1
+      } else if (sn2 > 12 && sn1 <= 12) {
+        sMonth = sn1 - 1
+        sDay = sn2
+      } else if (sn1 <= 12 && sn2 <= 12) {
+        var sOrder = getLocaleDateOrder(options && options.locale)
+        if (!options || !options.locale) {
+          var curY = now.getFullYear()
+          var sCandDmy = new Date(curY, sn2 - 1, sn1, shortTime.hours, shortTime.minutes, 0, 0)
+          var sCandMdy = new Date(curY, sn1 - 1, sn2, shortTime.hours, shortTime.minutes, 0, 0)
+          var sDmyFuture = sCandDmy.getTime() > now.getTime()
+          var sMdyFuture = sCandMdy.getTime() > now.getTime()
+          var sHasEuropeanTime = shortDateMatch[3] && /[hH]/.test(shortDateMatch[3])
+          var sHasDotSeparator = str.indexOf(".") !== -1
+          if (sHasEuropeanTime || sHasDotSeparator) {
+            sOrder = "day-first"
+          } else if (!options || !options.allowPast) {
+            if (sDmyFuture && !sMdyFuture) {
+              sOrder = "day-first"
+            } else if (sMdyFuture && !sDmyFuture) {
+              sOrder = "month-first"
+            }
+          }
+        }
+        if (sOrder === "month-first") {
+          sMonth = sn1 - 1
+          sDay = sn2
+        } else {
+          sDay = sn1
+          sMonth = sn2 - 1
+        }
+      }
+      if (sDay >= 1 && sDay <= 31 && sMonth >= 0 && sMonth <= 11) {
+        var curYear = now.getFullYear()
+        var dShort = new Date(curYear, sMonth, sDay, shortTime.hours, shortTime.minutes, 0, 0)
+        if ((!options || !options.allowPast) && dShort.getTime() <= now.getTime()) {
+          dShort.setFullYear(curYear + 1)
+        }
+        if (!isNaN(dShort.getTime())) {
+          var isoShort = dShort.toISOString()
+          return { iso: isoShort, label: formatCustomPreview(isoShort, now) }
+        }
+      }
+    }
+  }
+
+  // 9. Plain time of day (e.g. "14:30", "14h30", "14h", "9:00", "9am", "5:30pm", "21:15")
   var plainTime = parseTimePart(str)
   if (plainTime) {
     var dTime = new Date(now.getTime())
@@ -2673,25 +4170,7 @@ function parseCustomReminder(input, baseDate) {
     return { iso: isoTime, label: formatCustomPreview(isoTime, now) }
   }
 
-  // 6. ISO Date YYYY-MM-DD [HH:MM]
-  var isoDateMatch = str.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?:[ t](\d{1,2})(?::(\d{2}))?\s*(am|pm)?)?$/)
-  if (isoDateMatch) {
-    var y = Number(isoDateMatch[1])
-    var m = Number(isoDateMatch[2]) - 1
-    var day = Number(isoDateMatch[3])
-    var h = isoDateMatch[4] ? Number(isoDateMatch[4]) : 9
-    var min = isoDateMatch[5] ? Number(isoDateMatch[5]) : 0
-    var ap = isoDateMatch[6]
-    if (ap === "pm" && h < 12) h += 12
-    if (ap === "am" && h === 12) h = 0
-    var dIsoParsed = new Date(y, m, day, h, min, 0, 0)
-    if (!isNaN(dIsoParsed.getTime())) {
-      var isoParsed = dIsoParsed.toISOString()
-      return { iso: isoParsed, label: formatCustomPreview(isoParsed, now) }
-    }
-  }
-
-  // 7. Month name + day (e.g. "oct 15 14:00", "15 oct 9am", "october 15")
+  // 10. Month name + day (e.g. "oct 15 14:00", "15 oct 9am", "october 15")
   var monthNames = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
   var monthRegex = "(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
   var mNameMatch1 = str.match(new RegExp("^(" + monthRegex + ")\\s+(\\d{1,2})(?:\\s+(.+))?$"))
@@ -2711,11 +4190,11 @@ function parseCustomReminder(input, baseDate) {
   if (mNameMonth && mNameDay >= 1 && mNameDay <= 31) {
     var monthIdx = monthNames.indexOf(mNameMonth)
     if (monthIdx !== -1) {
-      var parsedTime = mNameTimePart ? parseTimePart(mNameTimePart) : { hours: 9, minutes: 0 }
+      var parsedTime = mNameTimePart ? parseTimePart(mNameTimePart) : getDefaultTime()
       if (parsedTime) {
         var dMonth = new Date(now.getFullYear(), monthIdx, mNameDay, parsedTime.hours, parsedTime.minutes, 0, 0)
         // If date has already passed in current year, schedule for next year
-        if (dMonth.getTime() <= now.getTime()) {
+        if ((!options || !options.allowPast) && dMonth.getTime() <= now.getTime()) {
           dMonth.setFullYear(now.getFullYear() + 1)
         }
         var isoMonth = dMonth.toISOString()
@@ -2724,7 +4203,7 @@ function parseCustomReminder(input, baseDate) {
     }
   }
 
-  // 8. General Date fallback (e.g. standard ISO-8601 string)
+  // 11. General Date fallback (e.g. standard ISO-8601 string)
   var fallbackDate = new Date(raw)
   if (!isNaN(fallbackDate.getTime())) {
     var isoFallback = fallbackDate.toISOString()
@@ -2735,7 +4214,41 @@ function parseCustomReminder(input, baseDate) {
 }
 
 /**
- * Normalizes archive data into Schema v1 format.
+ * General-purpose date and time parser (usable for due dates, milestones, reminders).
+ * @param {string|null|undefined} input
+ * @param {Date|number|string} [baseDate]
+ * @param {{ locale?: string, preserveTime?: boolean, allowPast?: boolean }} [options]
+ * @returns {{ iso: string, label: string }|null}
+ */
+function parseCustomDate(input, baseDate, options) {
+  return parseCustomReminder(input, baseDate, options)
+}
+
+/**
+ * Normalizes a soft-deleted task entry, preserving all active task fields
+ * losslessly (dueDate, reminders, notes, tags, location, subtasks, etc.) plus
+ * a `deletedAt` epoch timestamp.
+ * @param {any} raw
+ * @param {number} [nowMs]
+ * @returns {DeletedTask|null}
+ */
+function normalizeDeletedTask(raw, nowMs) {
+  if (!raw || typeof raw !== "object") return null
+  var now = nowMs || Date.now()
+  var base = /** @type {Task & Record<string, any>} */ (normalizeTask(raw))
+  if (!base || !base.title) return null
+  delete base.diffStatus
+  delete base.diffDetail
+  delete base.isMissing
+  delete base.isArchived
+  base.deletedAt = Number(raw.deletedAt) || now
+  return /** @type {DeletedTask} */ (base)
+}
+
+/**
+ * Normalizes archive data into Schema v1 format, preserving both `archived`
+ * (completed tasks) and `deleted` (soft-deleted tasks / Trash) arrays as well
+ * as any forward-compatible root keys.
  * @param {any} raw
  * @returns {ArchiveData}
  */
@@ -2745,13 +4258,13 @@ function normalizeArchive(raw) {
     try {
       data = JSON.parse(raw || "{}")
     } catch (_e) {
-      return { version: CURRENT_ARCHIVE_VERSION, archived: [] }
+      return { version: CURRENT_ARCHIVE_VERSION, archived: [], deleted: [] }
     }
   }
   if (!data || typeof data !== "object") {
-    return { version: CURRENT_ARCHIVE_VERSION, archived: [] }
+    return { version: CURRENT_ARCHIVE_VERSION, archived: [], deleted: [] }
   }
-  var rawList = Array.isArray(data) ? data : (Array.isArray(data.archived) ? data.archived : [])
+  var rawList = isList(data) ? data : (isList(data.archived) ? data.archived : [])
   /** @type {ArchivedTask[]} */
   var archived = []
   var now = Date.now()
@@ -2760,7 +4273,7 @@ function normalizeArchive(raw) {
     if (!item || typeof item !== "object") continue
     /** @type {string[]} */
     var itemTags = []
-    if (Array.isArray(item.tags)) {
+    if (isList(item.tags)) {
       for (var iti = 0; iti < item.tags.length; iti++) {
         var cleanItemTag = cleanProfileName(item.tags[iti])
         if (cleanItemTag && itemTags.indexOf(cleanItemTag) === -1) {
@@ -2787,11 +4300,241 @@ function normalizeArchive(raw) {
     }
     archived.push(normItem)
   }
-  var rawArchiveVersion = typeof data.version === "number" ? data.version : (Number(data.version) || CURRENT_ARCHIVE_VERSION)
-  return {
-    version: Math.max(CURRENT_ARCHIVE_VERSION, rawArchiveVersion),
-    archived: archived
+
+  /** @type {DeletedTask[]} */
+  var deleted = []
+  var rawDeleted = (!isList(data) && isList(data.deleted)) ? data.deleted : []
+  for (var di = 0; di < rawDeleted.length; di++) {
+    var normDel = normalizeDeletedTask(rawDeleted[di], now)
+    if (normDel) deleted.push(normDel)
   }
+
+  var rawArchiveVersion = typeof data.version === "number" ? data.version : (Number(data.version) || CURRENT_ARCHIVE_VERSION)
+  /** @type {ArchiveData & Record<string, any>} */
+  var result = {
+    version: Math.max(CURRENT_ARCHIVE_VERSION, rawArchiveVersion),
+    archived: archived,
+    deleted: deleted
+  }
+  if (!isList(data)) {
+    for (var rk in data) {
+      if (Object.prototype.hasOwnProperty.call(data, rk) && !(rk in result)) {
+        result[rk] = data[rk]
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * Soft-deletes a task by ID from the active store, moving a lossless copy
+ * (including notes, tags, location, dueDate, reminders, subtasks) with a
+ * `deletedAt` timestamp into `todos-archive.json`'s `deleted` array.
+ * @param {TodoStoreData} store
+ * @param {string|ArchiveData|null|undefined} archiveRawText
+ * @param {number|string} id
+ * @returns {SoftDeleteResult}
+ */
+function softDeleteTodo(store, archiveRawText, id) {
+  var s = cloneStore(store)
+  if (s.contextProfiles === undefined && isList(s.todos)) {
+    s.contextProfiles = seedContextProfilesFromTodos(s.todos)
+  }
+  var arc = normalizeArchive(archiveRawText)
+  var key = String(id)
+  var now = Date.now()
+
+  /** @type {Task[]} */
+  var keptTodos = []
+  /** @type {Task|null} */
+  var target = null
+  for (var i = 0; i < s.todos.length; i++) {
+    if (target === null && String(s.todos[i].id) === key) {
+      target = s.todos[i]
+    } else {
+      keptTodos.push(s.todos[i])
+    }
+  }
+
+  if (target === null) {
+    return { updatedStore: s, updatedArchive: arc, deleted: null }
+  }
+
+  s.todos = keptTodos
+  var deletedEntry = normalizeDeletedTask(Object.assign({}, target, { deletedAt: now }), now)
+  var existingDeleted = Array.isArray(arc.deleted) ? arc.deleted : []
+  /** @type {DeletedTask[]} */
+  var nextDeleted = []
+  if (deletedEntry) nextDeleted.push(deletedEntry)
+  for (var j = 0; j < existingDeleted.length; j++) {
+    if (String(existingDeleted[j].id) !== key) {
+      nextDeleted.push(existingDeleted[j])
+    }
+  }
+  arc.deleted = nextDeleted
+
+  return {
+    updatedStore: s,
+    updatedArchive: arc,
+    deleted: deletedEntry
+  }
+}
+
+/**
+ * Gets the total number of soft-deleted tasks in Trash.
+ * @param {string|ArchiveData|null|undefined} [archiveRawText]
+ * @returns {number}
+ */
+function getDeletedCount(archiveRawText) {
+  var arc = normalizeArchive(archiveRawText)
+  return Array.isArray(arc.deleted) ? arc.deleted.length : 0
+}
+
+/**
+ * Returns the normalized list of soft-deleted tasks (most recently deleted first).
+ * @param {string|ArchiveData|null|undefined} [archiveRawText]
+ * @returns {DeletedTask[]}
+ */
+function getDeletedTasks(archiveRawText) {
+  var arc = normalizeArchive(archiveRawText)
+  return Array.isArray(arc.deleted) ? arc.deleted : []
+}
+
+/**
+ * Filters deleted tasks by a free-text query with multi-token AND matching
+ * across title, notes, profile, repo, tags, location, short hash, and id.
+ * @param {DeletedTask[]} tasks
+ * @param {string} [query]
+ * @returns {DeletedTask[]}
+ */
+function filterDeletedTasks(tasks, query) {
+  if (!isList(tasks)) return []
+  if (!query || typeof query !== "string" || !query.trim()) return tasks
+
+  var tokens = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (tokens.length === 0) return tasks
+
+  /** @type {DeletedTask[]} */
+  var matches = []
+  for (var i = 0; i < tasks.length; i++) {
+    var t = tasks[i]
+    if (!t || typeof t !== "object") continue
+    var locRepo = (t.location && t.location.repo) ? String(t.location.repo) : ""
+    var locPath = (t.location && t.location.localPath) ? String(t.location.localPath) : ""
+    var hay = (
+      String(t.title || "") + "\n" +
+      String(t.description || "") + "\n" +
+      String(t.profile || "") + "\n" +
+      String(t.repo || "") + "\n" +
+      (isList(t.tags) ? t.tags.join(" ") : "") + "\n" +
+      locRepo + "\n" +
+      locPath + "\n" +
+      String(t.deletedInShortHash || "") + "\n" +
+      String(t.id || "")
+    ).toLowerCase()
+    var ok = true
+    for (var ti = 0; ti < tokens.length; ti++) {
+      if (hay.indexOf(tokens[ti]) === -1) {
+        ok = false
+        break
+      }
+    }
+    if (ok) matches.push(t)
+  }
+  return matches
+}
+
+/**
+ * Restores one soft-deleted task from Trash back into the active store,
+ * preserving its original id, createdAt, notes, profile, repo, tags, location,
+ * dueDate, reminders, and subtasks. Clears completion (`done = false`) and
+ * bumps `updatedAt` so the restored task appears immediately and wins over
+ * older `deletedAt` timestamps during multi-device sync.
+ * @param {TodoStoreData} store
+ * @param {string|ArchiveData} archiveRawText
+ * @param {number|string} id
+ * @returns {{updatedStore: TodoStoreData, updatedArchive: ArchiveData, restored: (Task|null)}}
+ */
+function restoreDeleted(store, archiveRawText, id) {
+  var s = cloneStore(store)
+  var arc = normalizeArchive(archiveRawText)
+  var key = String(id)
+  var delList = Array.isArray(arc.deleted) ? arc.deleted : []
+
+  /** @type {DeletedTask|null} */
+  var entry = null
+  /** @type {DeletedTask[]} */
+  var kept = []
+  for (var i = 0; i < delList.length; i++) {
+    if (entry === null && String(delList[i].id) === key) {
+      entry = delList[i]
+    } else {
+      kept.push(delList[i])
+    }
+  }
+
+  if (entry === null) {
+    return { updatedStore: s, updatedArchive: arc, restored: null }
+  }
+
+  var entryAny = /** @type {Record<string, any>} */ (entry)
+  /** @type {Record<string, any>} */
+  var raw = {}
+  for (var k in entryAny) {
+    if (Object.prototype.hasOwnProperty.call(entryAny, k)) raw[k] = entryAny[k]
+  }
+  var now = Date.now()
+  raw.done = false
+  raw.updatedAt = Math.max(now, (Number(entry.deletedAt) || 0) + 1)
+  delete raw.deletedAt
+  delete raw.deletedSource
+  delete raw.deletedInHash
+  delete raw.deletedInShortHash
+  var task = cloneTask(raw)
+
+  var exists = false
+  for (var j = 0; j < s.todos.length; j++) {
+    if (String(s.todos[j].id) === key) {
+      exists = true
+      break
+    }
+  }
+  if (!exists && task) {
+    if (task.profile && task.profile !== "all" && s.profiles.indexOf(task.profile) === -1) {
+      s.profiles.push(task.profile)
+    }
+    s.todos.push(task)
+    s.todos.sort(compareTasks)
+  }
+
+  arc.deleted = kept
+  return { updatedStore: s, updatedArchive: arc, restored: task }
+}
+
+/**
+ * Permanently removes one task from Trash (`deleted[]`). Irreversible except
+ * through git history; used by the Deleted tab's hold-to-confirm delete.
+ * @param {string|ArchiveData} archiveRawText
+ * @param {number|string} id
+ * @returns {{updatedArchive: ArchiveData, purged: (DeletedTask|null)}}
+ */
+function purgeDeleted(archiveRawText, id) {
+  var arc = normalizeArchive(archiveRawText)
+  var key = String(id)
+  var delList = Array.isArray(arc.deleted) ? arc.deleted : []
+  /** @type {DeletedTask|null} */
+  var purged = null
+  /** @type {DeletedTask[]} */
+  var kept = []
+  for (var i = 0; i < delList.length; i++) {
+    if (purged === null && String(delList[i].id) === key) {
+      purged = delList[i]
+    } else {
+      kept.push(delList[i])
+    }
+  }
+  arc.deleted = kept
+  return { updatedArchive: arc, purged: purged }
 }
 
 /**
@@ -2803,6 +4546,9 @@ function normalizeArchive(raw) {
  */
 function archiveCompleted(store, profileFilter, archiveRawText) {
   var s = cloneStore(store)
+  if (s.contextProfiles === undefined && isList(s.todos)) {
+    s.contextProfiles = seedContextProfilesFromTodos(s.todos)
+  }
   var arc = normalizeArchive(archiveRawText)
   var now = Date.now()
   var cleanFilter = (profileFilter && profileFilter !== "all") ? cleanProfileName(profileFilter) : (profileFilter === "all" ? "all" : null)
@@ -2946,6 +4692,9 @@ function unarchive(store, archiveRawText, id) {
     }
   }
   if (!exists && task) {
+    if (task.profile && task.profile !== "all" && s.profiles.indexOf(task.profile) === -1) {
+      s.profiles.push(task.profile)
+    }
     s.todos.push(task)
     s.todos.sort(compareTasks)
   }
@@ -2980,16 +4729,17 @@ function purgeArchived(archiveRawText, id) {
 }
 
 /**
- * Drops archive entries whose id is already active. Self-heals the duplicate a
- * crash between the two restore writes can leave behind (task in both files).
+ * Drops archive and trash entries whose id is already active. Self-heals the
+ * duplicate a crash between the two restore writes can leave behind (task in
+ * both files).
  * @param {TodoStoreData} store
- * @param {string} archiveRawText
+ * @param {string|ArchiveData} archiveRawText
  * @returns {{updatedArchive: ArchiveData, removedCount: number}}
  */
 function reconcileArchive(store, archiveRawText) {
-  var todos = (store && Array.isArray(store.todos)) ? store.todos : []
+  var todos = (store && isList(store.todos)) ? store.todos : []
   /** @type {Record<string, boolean>} */
-  var activeIds = {}
+  var activeIds = Object.create(null)
   for (var i = 0; i < todos.length; i++) {
     activeIds[String(todos[i].id)] = true
   }
@@ -3006,13 +4756,26 @@ function reconcileArchive(store, archiveRawText) {
     }
   }
   arc.archived = kept
+
+  /** @type {DeletedTask[]} */
+  var keptDeleted = []
+  var delList = Array.isArray(arc.deleted) ? arc.deleted : []
+  for (var d = 0; d < delList.length; d++) {
+    if (activeIds[String(delList[d].id)]) {
+      removedCount++
+    } else {
+      keptDeleted.push(delList[d])
+    }
+  }
+  arc.deleted = keptDeleted
+
   return { updatedArchive: arc, removedCount: removedCount }
 }
 
 /**
  * Formats a task as a compact markdown block for pasting into an LLM. Only
  * non-empty fields are emitted, to keep the token count low.
- * @param {Task} task
+ * @param {Task & { deletedAt?: number }} task
  * @returns {string}
  */
 function formatTaskForLLM(task) {
@@ -3021,7 +4784,9 @@ function formatTaskForLLM(task) {
   var lines = ["# " + capitalizeTitle(String(task.title || "").trim())]
 
   if (task.id !== undefined && task.id !== null) {
-    if (task.done) {
+    if (task.deletedAt) {
+      lines.push("<!-- ardoise:" + task.id + " | find: omarchy-shell tablerase.ardoise get " + task.id + " | status: deleted -->")
+    } else if (task.done) {
       lines.push("<!-- ardoise:" + task.id + " | find: omarchy-shell tablerase.ardoise get " + task.id + " | status: completed -->")
     } else {
       lines.push("<!-- ardoise:" + task.id + " | find: omarchy-shell tablerase.ardoise get " + task.id + " | plan & complete: omarchy-shell tablerase.ardoise toggleTodo " + task.id + " -->")
@@ -3076,11 +4841,15 @@ function formatKeybind(modmask, key) {
  * Intelligently merges two TodoStoreData objects (e.g. from local and remote git branches).
  * Matches tasks by id, taking the newer version based on updatedAt (or createdAt).
  * Unions profile lists, preserving unique profiles.
+ * When optional `mergedArchiveRaw` is provided, tasks whose `deletedAt` (in `deleted[]`)
+ * or `completedAt` (in `archived[]`) is strictly newer than the task's `updatedAt`/`createdAt`
+ * are omitted rather than resurrected as zombies across devices.
  * @param {any} localRaw
  * @param {any} remoteRaw
+ * @param {any} [mergedArchiveRaw]
  * @returns {TodoStoreData}
  */
-function mergeStores(localRaw, remoteRaw) {
+function mergeStores(localRaw, remoteRaw, mergedArchiveRaw) {
   var local = normalize(localRaw)
   var remote = normalize(remoteRaw)
 
@@ -3132,10 +4901,44 @@ function mergeStores(localRaw, remoteRaw) {
     }
   }
 
+  // Optional deletion/archive tombstone guard: prevent deleted or archived tasks
+  // from resurrecting during multi-device sync when their deletion/completion
+  // timestamp is newer than the active copy's last update.
+  /** @type {Record<string, number>|null} */
+  var tombstoneTimeById = null
+  if (mergedArchiveRaw !== undefined && mergedArchiveRaw !== null) {
+    var arcGuard = normalizeArchive(mergedArchiveRaw)
+    tombstoneTimeById = Object.create(null)
+    for (var ai = 0; ai < arcGuard.archived.length; ai++) {
+      var aItem = arcGuard.archived[ai]
+      var aKey = String(aItem.id)
+      var aTs = Number(aItem.completedAt) || 0
+      if (!tombstoneTimeById[aKey] || aTs > tombstoneTimeById[aKey]) {
+        tombstoneTimeById[aKey] = aTs
+      }
+    }
+    var delGuard = Array.isArray(arcGuard.deleted) ? arcGuard.deleted : []
+    for (var di = 0; di < delGuard.length; di++) {
+      var dItem = delGuard[di]
+      var dKey = String(dItem.id)
+      var dTs = Number(dItem.deletedAt) || 0
+      if (!tombstoneTimeById[dKey] || dTs > tombstoneTimeById[dKey]) {
+        tombstoneTimeById[dKey] = dTs
+      }
+    }
+  }
+
   /** @type {Task[]} */
   var mergedTodos = []
   for (var k in taskMap) {
-    mergedTodos.push(taskMap[k])
+    var candidate = taskMap[k]
+    if (tombstoneTimeById && tombstoneTimeById[k] !== undefined) {
+      var candTime = candidate.updatedAt || candidate.createdAt || 0
+      if (tombstoneTimeById[k] > candTime) {
+        continue
+      }
+    }
+    mergedTodos.push(candidate)
   }
   mergedTodos.sort(compareTasks)
 
@@ -3155,19 +4958,73 @@ function mergeStores(localRaw, remoteRaw) {
     }
   }
 
+  // Merge contextProfiles MRU by latest updatedAt (local wins ties), capped to MAX_CONTEXT_PROFILES
+  var localCtx = normalizeContextProfiles(local.contextProfiles)
+  var remoteCtx = normalizeContextProfiles(remote.contextProfiles)
+  var mergedCtxStage = Object.create(null)
+  var lcKeys = Object.keys(localCtx)
+  for (var lci = 0; lci < lcKeys.length; lci++) {
+    mergedCtxStage[lcKeys[lci]] = localCtx[lcKeys[lci]]
+  }
+  var rcKeys = Object.keys(remoteCtx)
+  for (var rci = 0; rci < rcKeys.length; rci++) {
+    var rck = rcKeys[rci]
+    if (!mergedCtxStage[rck] || remoteCtx[rck].updatedAt > mergedCtxStage[rck].updatedAt) {
+      mergedCtxStage[rck] = remoteCtx[rck]
+    }
+  }
+  var mergedContextProfiles = normalizeContextProfiles(mergedCtxStage)
+
   var maxVersion = Math.max(local.version || 1, remote.version || 1, CURRENT_SCHEMA_VERSION)
-  return {
+  /** @type {TodoStoreData & Record<string, any>} */
+  var mergedStore = {
     version: maxVersion,
     activeProfile: activeProfile,
     profiles: mergedProfiles,
     todos: mergedTodos,
     profileIcons: mergedProfileIcons,
-    recentIcons: mergedRecent
+    recentIcons: mergedRecent,
+    contextProfiles: mergedContextProfiles
   }
+  if (local.tutorialSeeded || remote.tutorialSeeded) {
+    mergedStore.tutorialSeeded = true
+  }
+  if (local.lastSeenVersion || remote.lastSeenVersion) {
+    if (local.lastSeenVersion && remote.lastSeenVersion) {
+      var pa = String(local.lastSeenVersion).replace(/^v/i, "").split(".")
+      var pb = String(remote.lastSeenVersion).replace(/^v/i, "").split(".")
+      var maxLen = Math.max(pa.length, pb.length)
+      var cmp = 0
+      for (var vi = 0; vi < maxLen; vi++) {
+        var na = parseInt(pa[vi] || "0", 10)
+        var nb = parseInt(pb[vi] || "0", 10)
+        if (isNaN(na)) na = 0
+        if (isNaN(nb)) nb = 0
+        if (na !== nb) { cmp = na - nb; break }
+      }
+      mergedStore.lastSeenVersion = cmp >= 0 ? local.lastSeenVersion : remote.lastSeenVersion
+    } else {
+      mergedStore.lastSeenVersion = local.lastSeenVersion || remote.lastSeenVersion
+    }
+  }
+  // Forward compatibility: preserve unknown root properties introduced by future schemas
+  for (var rk in remote) {
+    if (Object.prototype.hasOwnProperty.call(remote, rk) && !(rk in mergedStore)) {
+      mergedStore[rk] = remote[rk]
+    }
+  }
+  for (var lk in local) {
+    if (Object.prototype.hasOwnProperty.call(local, lk) && !(lk in mergedStore)) {
+      mergedStore[lk] = local[lk]
+    }
+  }
+  return mergedStore
 }
 
 /**
- * Merges two ArchiveData objects, deduplicating by task id and ordering by completedAt desc.
+ * Merges two ArchiveData objects, deduplicating both `archived` (completed) and
+ * `deleted` (Trash) lists by task id, resolving conflicts by latest timestamp,
+ * and preventing an id from existing in both lists simultaneously.
  * @param {any} localArchiveRaw
  * @param {any} remoteArchiveRaw
  * @returns {ArchiveData}
@@ -3192,6 +5049,34 @@ function mergeArchives(localArchiveRaw, remoteArchiveRaw) {
     }
   }
 
+  /** @type {Record<string, DeletedTask>} */
+  var delMap = Object.create(null)
+  var allDeleted = (local.deleted || []).concat(remote.deleted || [])
+
+  for (var di = 0; di < allDeleted.length; di++) {
+    var dItem = allDeleted[di]
+    var dKey = String(dItem.id)
+    if (delMap[dKey]) {
+      if ((dItem.deletedAt || 0) > (delMap[dKey].deletedAt || 0)) {
+        delMap[dKey] = dItem
+      }
+    } else {
+      delMap[dKey] = dItem
+    }
+  }
+
+  // If the same task id appears in both archived and deleted, keep only the
+  // newer state so it never duplicates across both tabs.
+  for (var ck in delMap) {
+    if (archMap[ck]) {
+      if ((delMap[ck].deletedAt || 0) >= (archMap[ck].completedAt || 0)) {
+        delete archMap[ck]
+      } else {
+        delete delMap[ck]
+      }
+    }
+  }
+
   /** @type {ArchivedTask[]} */
   var mergedList = []
   for (var ak in archMap) {
@@ -3201,34 +5086,53 @@ function mergeArchives(localArchiveRaw, remoteArchiveRaw) {
     return (b.completedAt || 0) - (a.completedAt || 0)
   })
 
+  /** @type {DeletedTask[]} */
+  var mergedDeleted = []
+  for (var dk in delMap) {
+    mergedDeleted.push(delMap[dk])
+  }
+  mergedDeleted.sort(function(a, b) {
+    return (b.deletedAt || 0) - (a.deletedAt || 0)
+  })
+
   var maxArchiveVersion = Math.max(local.version || 1, remote.version || 1, CURRENT_ARCHIVE_VERSION)
   return {
     version: maxArchiveVersion,
-    archived: mergedList
+    archived: mergedList,
+    deleted: mergedDeleted
   }
 }
 
 /**
  * Extracts tasks from a snapshot store that are missing from currentStore.
- * Useful for selective recovery of deleted tasks.
+ * When optional `archiveRaw` is provided, completed tasks already present in
+ * `archive.archived` are excluded so snapshot recovery never resurrects
+ * intentionally completed & archived tasks as active pending items.
  * @param {any} currentRaw
  * @param {any} snapshotRaw
+ * @param {any} [archiveRaw]
  * @returns {Task[]}
  */
-function filterMissingTasks(currentRaw, snapshotRaw) {
+function filterMissingTasks(currentRaw, snapshotRaw, archiveRaw) {
   var current = normalize(currentRaw)
   var snapshot = normalize(snapshotRaw)
 
-  var currentIds = Object.create(null)
+  var excludedIds = Object.create(null)
   for (var i = 0; i < current.todos.length; i++) {
-    currentIds[String(current.todos[i].id)] = true
+    excludedIds[String(current.todos[i].id)] = true
+  }
+  if (archiveRaw !== undefined && archiveRaw !== null) {
+    var arc = normalizeArchive(archiveRaw)
+    for (var ai = 0; ai < arc.archived.length; ai++) {
+      excludedIds[String(arc.archived[ai].id)] = true
+    }
   }
 
   /** @type {Task[]} */
   var missing = []
   for (var j = 0; j < snapshot.todos.length; j++) {
     var task = snapshot.todos[j]
-    if (!currentIds[String(task.id)]) {
+    if (!excludedIds[String(task.id)]) {
       missing.push(task)
     }
   }
@@ -3323,11 +5227,33 @@ function rgbToHex(r, g, b) {
                (ib < 16 ? "0" : "") + ib.toString(16)
 }
 
+/** @type {Record<string, string>} */
+var _readableSecondaryCache = Object.create(null)
+var _readableSecondaryCacheSize = 0
+var MAX_READABLE_SECONDARY_CACHE = 32
+
+/**
+ * Produces a stable string key for a color value (QColor object or CSS/hex string).
+ * @param {any} color
+ * @returns {string}
+ */
+function _colorKey(color) {
+  if (!color) return ""
+  if (typeof color === "object" && typeof color.r === "number" && typeof color.g === "number" && typeof color.b === "number") {
+    var a = (typeof color.a === "number") ? color.a : 1.0
+    return Math.round(color.r * 255) + "," + Math.round(color.g * 255) + "," + Math.round(color.b * 255) + "," + Math.round(a * 255)
+  }
+  return String(color).trim()
+}
+
 /**
  * Returns a readable secondary/muted color that achieves at least targetContrast (default 3.4)
  * against the provided background color. If the current muted color already has sufficient
  * contrast, it is returned. Otherwise, it blends or steps towards foreground until targetContrast
  * is reached.
+ *
+ * Results are memoized by color tuple so repeated UI component instantiations avoid
+ * re-running the 20-step WCAG binary search on identical theme palettes.
  *
  * @param {any} background - The surface background color
  * @param {any} muted - The candidate muted or secondary color
@@ -3336,6 +5262,10 @@ function rgbToHex(r, g, b) {
  * @returns {string} Hex color string (#rrggbb)
  */
 function getReadableSecondary(background, muted, foreground, targetContrast) {
+  var cacheKey = _colorKey(background) + "|" + _colorKey(muted) + "|" + _colorKey(foreground) + "|" + (typeof targetContrast === "number" ? targetContrast : "")
+  var cached = _readableSecondaryCache[cacheKey]
+  if (cached !== undefined) return cached
+
   var fgRatio = getContrastRatio(foreground, background)
   var minRatio
   if (typeof targetContrast === "number" && targetContrast > 0) {
@@ -3345,34 +5275,42 @@ function getReadableSecondary(background, muted, foreground, targetContrast) {
     minRatio = Math.max(3.15, Math.min(3.75, 3.0 + Math.max(0, fgRatio - 6.0) * 0.05))
   }
 
+  var bestHex
   var currentRatio = getContrastRatio(muted, background)
   if (currentRatio >= minRatio) {
     var mParsed = parseColorComponents(muted)
-    return rgbToHex(mParsed[0], mParsed[1], mParsed[2])
-  }
+    bestHex = rgbToHex(mParsed[0], mParsed[1], mParsed[2])
+  } else {
+    var m = parseColorComponents(muted)
+    var f = parseColorComponents(foreground)
 
-  var m = parseColorComponents(muted)
-  var f = parseColorComponents(foreground)
+    // Binary search to find the minimal blend towards foreground that meets minRatio
+    var low = 0.0
+    var high = 1.0
+    bestHex = rgbToHex(f[0], f[1], f[2])
 
-  // Binary search to find the minimal blend towards foreground that meets minRatio
-  var low = 0.0
-  var high = 1.0
-  var bestHex = rgbToHex(f[0], f[1], f[2])
-
-  for (var i = 0; i < 20; i++) {
-    var mid = (low + high) / 2
-    var r = m[0] + (f[0] - m[0]) * mid
-    var g = m[1] + (f[1] - m[1]) * mid
-    var b = m[2] + (f[2] - m[2]) * mid
-    var hex = rgbToHex(r, g, b)
-    var cr = getContrastRatio(hex, background)
-    if (cr >= minRatio) {
-      bestHex = hex
-      high = mid // seek lower blend to stay as close as possible to theme muted
-    } else {
-      low = mid
+    for (var i = 0; i < 20; i++) {
+      var mid = (low + high) / 2
+      var r = m[0] + (f[0] - m[0]) * mid
+      var g = m[1] + (f[1] - m[1]) * mid
+      var b = m[2] + (f[2] - m[2]) * mid
+      var hex = rgbToHex(r, g, b)
+      var cr = getContrastRatio(hex, background)
+      if (cr >= minRatio) {
+        bestHex = hex
+        high = mid // seek lower blend to stay as close as possible to theme muted
+      } else {
+        low = mid
+      }
     }
   }
+
+  if (_readableSecondaryCacheSize >= MAX_READABLE_SECONDARY_CACHE) {
+    _readableSecondaryCache = Object.create(null)
+    _readableSecondaryCacheSize = 0
+  }
+  _readableSecondaryCache[cacheKey] = bestHex
+  _readableSecondaryCacheSize++
 
   return bestHex
 }
@@ -3389,6 +5327,7 @@ if (typeof module !== "undefined" && module.exports) {
     parseTitleAndProfile,
     parseTaskInput,
     cloneStore,
+    cloneTask,
     addTodo,
     toggleTodo,
     removeTodo,
@@ -3400,12 +5339,28 @@ if (typeof module !== "undefined" && module.exports) {
     getProfileIcons,
     clearCompleted,
     getPendingCount,
+    getPendingCountsByProfile,
     getFilteredTodos,
     compareTasks,
     getSortedProfiles,
+    isList,
+    getEffectiveReminders,
+    isTaskDueToday,
+    getDueDateState,
+    getReminderChipState,
+    formatReminderTooltip,
     isOverdue,
     pendingReminders,
     formatReminder,
+    formatDueDate,
+    formatReminderBadge,
+    getDueDatePresets,
+    addReminder,
+    removeReminder,
+    clearReminders,
+    setDueDate,
+    clearDueDate,
+    markReminderNotified,
     getProfileGlyph,
     PROFILE_ICON_CATALOG,
     ALL_GLYPHS_CATALOG,
@@ -3415,7 +5370,17 @@ if (typeof module !== "undefined" && module.exports) {
     computePresetReminder,
     formatCustomPreview,
     parseCustomReminder,
+    parseCustomDate,
+    getLocaleDateOrder,
+    getMonthName,
     normalizeArchive,
+    normalizeDeletedTask,
+    softDeleteTodo,
+    getDeletedCount,
+    getDeletedTasks,
+    filterDeletedTasks,
+    restoreDeleted,
+    purgeDeleted,
     archiveCompleted,
     getArchivedCount,
     getArchivedTasks,
@@ -3441,6 +5406,10 @@ if (typeof module !== "undefined" && module.exports) {
     getTagCounts,
     invalidateTagCache,
     resolveDefaultProfile,
+    isSensitiveContextPath,
+    getContextKey,
+    normalizeContextProfiles,
+    recordContextProfile,
     CURRENT_RELEASE_VERSION,
     RELEASE_HIGHLIGHTS,
     getTutorialTasks,

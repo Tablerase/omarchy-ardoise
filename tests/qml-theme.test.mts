@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawn } from "node:child_process";
-import { findOnPath, repoDir } from "./helpers/qml-test-utils.mts";
+import { createIsolatedRuntimeDir, findOnPath, isolateDesktopEnv, repoDir } from "./helpers/qml-test-utils.mts";
 
 test("ArdoiseIcon: warning color reads the theme's yellow and follows a live theme switch", async (t) => {
   const quickshellPath = findOnPath("quickshell");
@@ -48,7 +48,7 @@ test("ArdoiseIcon: warning color reads the theme's yellow and follows a live the
 
     // Import through the plugin module path so ArdoiseIcon's own
     // `../TodoStore.js` relative import still resolves.
-    const harnessQml = `
+    const harnessQml = `//@ pragma OmarchyLoadPatch
 import QtQuick
 import Quickshell
 import "plugin/ui" as Ui
@@ -56,47 +56,94 @@ import "plugin/ui" as Ui
 ShellRoot {
     id: root
 
+    property bool beforeLogged: false
+    property string initialColor: ""
+
     Ui.ArdoiseIcon {
         id: icon
         store: null
         forcedKey: "overdue"
+
+        onThemeYellowChanged: root.checkState()
+        onWarningColorChanged: root.checkState()
     }
 
-    Timer {
-        interval: 500
-        running: true
-        repeat: false
-        onTriggered: console.log("[TEST] before=" + ("" + icon.warningColor))
+    function checkState() {
+        var cur = ("" + icon.warningColor).toLowerCase()
+        if (!root.beforeLogged && icon.themeYellow !== "") {
+            root.beforeLogged = true
+            root.initialColor = cur
+            console.log("[TEST] before=" + ("" + icon.warningColor))
+            return
+        }
+        if (root.beforeLogged && cur !== root.initialColor) {
+            console.log("[TEST] after=" + ("" + icon.warningColor))
+            Qt.exit(0)
+        }
     }
+
+    // Fallback in case themeYellow loaded synchronously before signal connection
     Timer {
-        interval: 2600
+        interval: 25
+        running: true
+        repeat: true
+        onTriggered: {
+            root.checkState()
+            if (root.beforeLogged) stop()
+        }
+    }
+
+    // Safety fallback: if initial load or theme.name watch ever breaks, report
+    // the current color cleanly so assertions fail fast instead of timing out.
+    Timer {
+        id: fallbackTimer
+        interval: 4000
         running: true
         repeat: false
         onTriggered: {
-            console.log("[TEST] after=" + ("" + icon.warningColor));
-            Qt.exit(0);
+            if (!root.beforeLogged) {
+                console.log("[TEST] before=" + ("" + icon.warningColor))
+            }
+            console.log("[TEST] after=" + ("" + icon.warningColor))
+            Qt.exit(0)
         }
     }
 }
 `;
     fs.writeFileSync(path.join(tmpDir, "shell.qml"), harnessQml, "utf8");
 
+    const runtimeDir = createIsolatedRuntimeDir(tmpDir);
     let out = "";
+    let themeSwitched = false;
+    let switchTimerId: NodeJS.Timeout | undefined;
     child = spawn(quickshellPath, ["-p", tmpDir, "--no-color"], {
-      env: {
+      env: isolateDesktopEnv(tmpDir, {
         ...process.env,
         HOME: tmpDir,
-        QT_QPA_PLATFORM: process.env.WAYLAND_DISPLAY ? undefined : "offscreen"
-      }
+        XDG_RUNTIME_DIR: runtimeDir,
+        WAYLAND_DISPLAY: "",
+        DISPLAY: "",
+        QT_QPA_PLATFORMTHEME: "",
+        QT_QPA_PLATFORM: "offscreen"
+      })
     });
-    child.stdout?.on("data", (d) => { out += String(d); });
-    child.stderr?.on("data", (d) => { out += String(d); });
 
-    // While the component is live, perform a theme switch the way
-    // omarchy-theme-set does: replace colors.toml, then rewrite theme.name.
-    await new Promise((r) => setTimeout(r, 1400));
-    writeColors("#f9e2af");
-    fs.writeFileSync(themeNameFile, "catppuccin", "utf8");
+    const handleChunk = (d: Buffer) => {
+      out += String(d);
+      if (!themeSwitched && /\[TEST\] before=\S+/.test(out)) {
+        themeSwitched = true;
+        // Brief 50ms settle so FileView's inotify watch on theme.name is active,
+        // then perform a theme switch the way omarchy-theme-set does:
+        // replace colors.toml, then rewrite theme.name.
+        switchTimerId = setTimeout(() => {
+          writeColors("#f9e2af");
+          fs.writeFileSync(themeNameFile, "catppuccin", "utf8");
+        }, 50);
+        switchTimerId.unref?.();
+      }
+    };
+    child.stdout?.on("data", handleChunk);
+    child.stderr?.on("data", handleChunk);
 
     let timerId: NodeJS.Timeout | undefined;
     const closed = new Promise<void>((resolve) => child!.once("close", () => resolve()));
@@ -106,6 +153,7 @@ ShellRoot {
     });
     await Promise.race([closed, timedOut]);
     if (timerId) clearTimeout(timerId);
+    if (switchTimerId) clearTimeout(switchTimerId);
     if (child.exitCode === null) child.kill("SIGKILL");
 
     assert.ok(!/is not a type|ReferenceError|Type .* unavailable/i.test(out),

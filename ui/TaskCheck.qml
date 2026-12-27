@@ -8,6 +8,7 @@ Rectangle {
   property bool checked: false
   property bool isOverdue: false
   property bool isDueToday: false
+  property bool animateTransitions: true
   property var bar: null
   property color barForeground: root.bar ? root.bar.foreground : Color.foreground
   property color accentColor: Color.accent
@@ -30,6 +31,7 @@ Rectangle {
 
   scale: 1.0
   Behavior on scale {
+    enabled: root.animateTransitions
     NumberAnimation { duration: 140; easing.type: Easing.OutBack }
   }
 
@@ -40,7 +42,7 @@ Rectangle {
   }
 
   onCheckedChanged: {
-    if (root.checked) {
+    if (root.checked && root.animateTransitions) {
       popAnimation.restart()
     }
   }
@@ -53,14 +55,14 @@ Rectangle {
             ? Util.alpha(root.warningColor, 0.12)
             : (root.isDueToday ? Util.alpha(root.accentColor, 0.10) : "transparent")))
 
-  Behavior on color { ColorAnimation { duration: 150 } }
+  Behavior on color { enabled: root.animateTransitions; ColorAnimation { duration: 150 } }
 
   border.color: root.checked
     ? root.accentColor
     : (root.isOverdue ? root.warningColor : (root.isDueToday ? root.accentColor : root.secondaryText))
   border.width: (root.isOverdue || root.isDueToday || root.checked) ? 1.5 : 1
 
-  Behavior on border.color { ColorAnimation { duration: 150 } }
+  Behavior on border.color { enabled: root.animateTransitions; ColorAnimation { duration: 150 } }
 
   Text {
     anchors.centerIn: parent
@@ -75,9 +77,11 @@ Rectangle {
     scale: root.checked ? 1.0 : 0.2
 
     Behavior on opacity {
+      enabled: root.animateTransitions
       NumberAnimation { duration: 120 }
     }
     Behavior on scale {
+      enabled: root.animateTransitions
       NumberAnimation { duration: 180; easing.type: Easing.OutBack }
     }
   }

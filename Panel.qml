@@ -14,10 +14,13 @@ Panel {
   property var anchorItem: null
   property var hostWidget: null
   property var barWidget: null
+  property alias keyCatcher: keyCatcher
+  property alias panelContent: panelContent
+  property alias keyboardPanel: panel
 
   property string detectedShortcut: detectedPanelShortcut
-  property string detectedPanelShortcut: "SUPER + ALT + T"
-  property string detectedQuickAddShortcut: "SUPER + SHIFT + T"
+  property string detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+  property string detectedQuickAddShortcut: "SUPER + ALT + T"
 
   property bool panelShortcutRegistered: false
   property bool quickAddShortcutRegistered: false
@@ -40,8 +43,8 @@ Panel {
   function parseBinds(rawText) {
     var panelFound = false
     var quickAddFound = false
-    var panelKey = "SUPER + ALT + T"
-    var quickAddKey = "SUPER + SHIFT + T"
+    var panelKey = "SUPER + SHIFT + ALT + T"
+    var quickAddKey = "SUPER + ALT + T"
 
     try {
       var list = JSON.parse(rawText)
@@ -80,8 +83,8 @@ Panel {
     } catch (e) {
       panelFound = false
       quickAddFound = false
-      panelKey = "SUPER + ALT + T"
-      quickAddKey = "SUPER + SHIFT + T"
+      panelKey = "SUPER + SHIFT + ALT + T"
+      quickAddKey = "SUPER + ALT + T"
     }
 
     root.detectedPanelShortcut = panelKey
@@ -102,9 +105,9 @@ Panel {
     }
     onExited: function(exitCode) {
       if (exitCode !== 0 && !root.shortcutRegistered) {
-        root.detectedPanelShortcut = "SUPER + ALT + T"
-        root.detectedQuickAddShortcut = "SUPER + SHIFT + T"
-        root.detectedShortcut = "SUPER + ALT + T"
+        root.detectedPanelShortcut = "SUPER + SHIFT + ALT + T"
+        root.detectedQuickAddShortcut = "SUPER + ALT + T"
+        root.detectedShortcut = "SUPER + SHIFT + ALT + T"
         root.panelShortcutRegistered = false
         root.quickAddShortcutRegistered = false
         root.shortcutRegistered = false
@@ -118,7 +121,7 @@ Panel {
     command: [
       "bash",
       "-c",
-      "if [ -f \"$HOME/.config/hypr/bindings.lua\" ]; then FILE=\"$HOME/.config/hypr/bindings.lua\"; SNIPPET=$(printf \"o.bind(\\\"SUPER + ALT + T\\\", \\\"Ardoise Panel Toggle\\\", \\\"omarchy-shell tablerase.ardoise toggle\\\")\no.bind(\\\"SUPER + SHIFT + T\\\", \\\"Ardoise Quick Add\\\", \\\"omarchy-shell shell toggle tablerase.ardoise '{}'\\\")\"); else FILE=\"$HOME/.config/hypr/bindings.conf\"; SNIPPET=$(printf \"bindd = SUPER ALT, T, Ardoise Panel Toggle, exec, omarchy-shell tablerase.ardoise toggle\nbindd = SUPER SHIFT, T, Ardoise Quick Add, exec, omarchy-shell shell toggle tablerase.ardoise \\\"{}\\\"\"); fi; printf '%s\n' \"$SNIPPET\" | wl-copy && notify-send -a 'Ardoise' 'Keybindings Copied & Config Opened' \"Paste into $(basename \\\"$FILE\\\") and run hyprctl reload\" && omarchy-launch-editor \"$FILE\""
+      "if [ -f \"$HOME/.config/hypr/bindings.lua\" ]; then FILE=\"$HOME/.config/hypr/bindings.lua\"; SNIPPET=$(printf \"o.bind(\\\"SUPER + ALT + T\\\", \\\"Ardoise Quick Add\\\", { panel = \\\"tablerase.ardoise\\\" })\no.bind(\\\"SUPER + SHIFT + ALT + T\\\", \\\"Ardoise Panel Toggle\\\", \\\"omarchy-shell tablerase.ardoise toggle\\\")\"); else FILE=\"$HOME/.config/hypr/bindings.conf\"; SNIPPET=$(printf \"bindd = SUPER ALT, T, Ardoise Quick Add, exec, omarchy-shell shell toggle tablerase.ardoise \\\"{}\\\"\nbindd = SUPER SHIFT ALT, T, Ardoise Panel Toggle, exec, omarchy-shell tablerase.ardoise toggle\"); fi; printf '%s\n' \"$SNIPPET\" | wl-copy && notify-send -a 'Ardoise' 'Keybindings Copied & Config Opened' \"Paste into $(basename \\\"$FILE\\\") and run hyprctl reload\" && omarchy-launch-editor \"$FILE\""
     ]
     onExited: function(exitCode) {
       checkShortcutProc.running = true
@@ -142,14 +145,13 @@ Panel {
     bar: root.bar
     open: root.opened
     focusTarget: keyCatcher
-    contentWidth: panel.fittedContentWidth(Style.space(400))
-    // When a modal is open, enforce a minimum panel height so the modal
-    // always has enough room to render, independent of task-list content count.
-    contentHeight: panel.fittedContentHeight(
-      (panelContent.showKeyHelp || panelContent.showGitModal || panelContent.showArchiveModal || panelContent.showTaskMenu || panelContent.showReminderPickerModal)
-        ? Math.max(panelContent.implicitHeight, Style.space(380))
-        : panelContent.implicitHeight
-    )
+    // Uniform, generous dimensions shared by the main task list and every
+    // in-panel modal (Git, Archive & Trash, Help, Pickers) so switching tabs,
+    // filtering, expanding drawers, or opening/closing modals never resizes
+    // the card. fittedContentWidth / fittedContentHeight clamp automatically
+    // on smaller screens.
+    contentWidth: panel.fittedContentWidth(Style.space(480))
+    contentHeight: panel.fittedContentHeight(Style.space(648))
 
     property bool _returnHandledThisFrame: false
 
@@ -158,6 +160,7 @@ Panel {
       anchors.fill: parent
       blocked: panelContent.activeFocusBlocked
       Keys.onPressed: function(event) {
+        if (keyCatcher.blocked) return
         if (event.key === Qt.Key_F2) {
           event.accepted = true
           panelContent.handleTextKey("r")
@@ -189,6 +192,10 @@ Panel {
         panelContent.handleMove(dx, dy)
       }
       onReturnRequested: {
+        if (panelContent.showTaskMenu) {
+          panelContent.handleReturn()
+          return
+        }
         panel._returnHandledThisFrame = true
         Qt.callLater(function() { panel._returnHandledThisFrame = false })
         panelContent.handleReturn()
@@ -209,6 +216,7 @@ Panel {
         anchors.fill: parent
         bar: root.bar
         barWidget: root.barWidget
+        panelOpen: root.opened
         shortcutState: root.shortcutState
         detectedShortcut: root.detectedShortcut
         detectedPanelShortcut: root.detectedPanelShortcut

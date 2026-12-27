@@ -13,15 +13,20 @@ Item {
 
   property var bar: null
   property var barWidget: null
+  property bool panelOpen: true
   property var store: (barWidget && barWidget.store) ? barWidget.store : TodoStore.defaultStore()
 
   onBarWidgetChanged: {
     if (barWidget && barWidget.store) {
+      var changed = (root.store !== barWidget.store)
       root.store = barWidget.store
       if (TodoStore.hasNewRelease(root.store)) {
         root.dismissedReleaseBanner = false
       }
-      root.syncFilteredTodos()
+      if (!changed) {
+        root.syncVisibleProfiles()
+        root.syncFilteredTodos()
+      }
     }
   }
 
@@ -29,21 +34,39 @@ Item {
     target: root.barWidget
     function onStoreChanged() {
       if (root.barWidget && root.barWidget.store) {
+        var changed = (root.store !== root.barWidget.store)
         root.store = root.barWidget.store
         if (TodoStore.hasNewRelease(root.store)) {
           root.dismissedReleaseBanner = false
         }
-        root.syncFilteredTodos()
+        if (!changed) {
+          root.syncVisibleProfiles()
+          root.syncFilteredTodos()
+        }
       }
     }
   }
   readonly property var todos: store ? (store.todos || []) : []
   readonly property int pendingCount: TodoStore.getPendingCount(store, "all")
   readonly property var profiles: store ? (store.profiles || ["personal", "work"]) : ["personal", "work"]
-  readonly property var visibleProfiles: TodoStore.getSortedProfiles(root.store, true, root.currentFilter)
+  property var visibleProfiles: []
+  readonly property var allSortedProfiles: TodoStore.getSortedProfiles(root.store, false, "")
+  readonly property var profilePendingCounts: TodoStore.getPendingCountsByProfile(root.store)
   property alias gitModal: gitModal
   property alias archiveModal: archiveModal
   property alias taskMenu: taskMenu
+  property alias emptyBuddyLoader: emptyBuddyLoader
+  property alias newTodoField: newTodoField
+
+  readonly property bool isEmptyTabState: root.filteredTodos.length === 0
+    && !(root.searchActive && root.searchQuery.trim().length > 0)
+  readonly property bool showEmptyBuddy: root.isEmptyTabState
+    && root.panelOpen
+    && !root.showKeyHelp
+    && !root.showGitModal
+    && !root.showArchiveModal
+    && !root.showDatePickerModal
+    && !root.showReminderPickerModal
 
   readonly property color barForeground: root.bar ? root.bar.foreground : Color.foreground
   readonly property color secondaryText: TodoStore.getReadableSecondary(root.cardBackground, Color.muted, root.barForeground)
@@ -62,16 +85,25 @@ Item {
     Color.popups.background.b * (1 - Color.menu.selectedBackground.a) + Color.menu.selectedBackground.b * Color.menu.selectedBackground.a,
     1.0
   )
+  // Opaque composite of focused-row accent tint (12%) over the card base for
+  // title marquee edge fades during keyboard navigation.
+  readonly property color focusedRowColor: Qt.rgba(
+    Color.popups.background.r * 0.88 + Color.accent.r * 0.12,
+    Color.popups.background.g * 0.88 + Color.accent.g * 0.12,
+    Color.popups.background.b * 0.88 + Color.accent.b * 0.12,
+    1.0
+  )
 
   property string currentFilter: "all"
   property var expandedTaskId: -1
   property bool expandedViaKeyboard: false
   property bool mouseMovementDetected: false
+  property bool keyboardNavActive: false
   property bool addingProfile: false
   property string shortcutState: "active"
   property string detectedShortcut: root.detectedPanelShortcut
-  property string detectedPanelShortcut: "SUPER + ALT + T"
-  property string detectedQuickAddShortcut: "SUPER + SHIFT + T"
+  property string detectedPanelShortcut: "SUPER + SHIFT + ALT + T"
+  property string detectedQuickAddShortcut: "SUPER + ALT + T"
   property bool panelShortcutRegistered: false
   property bool quickAddShortcutRegistered: false
   property bool shortcutRegistered: false
@@ -145,6 +177,8 @@ Item {
   property bool showKeyHelp: false
   property bool showGitModal: false
   property bool showArchiveModal: false
+  property bool showDatePickerModal: false
+  property var datePickerTask: null
   property bool showReminderPickerModal: false
   property var reminderPickerTask: null
   property bool showTaskMenu: false
@@ -170,7 +204,8 @@ Item {
     }
   }
 
-  property string expandedSubSection: "header" // "header" | "notes" | "reminders" | "profiles" | "codebase" | "tags"
+  property string expandedSubSection: "header" // "header" | "notes" | "dueDate" | "reminders" | "profiles" | "codebase" | "tags"
+  property int expandedDueDateIndex: 0
   property int expandedReminderIndex: 0
   property int expandedProfileIndex: 0
   property int expandedTagIndex: -1
@@ -196,7 +231,10 @@ Item {
     if (!cleanTag) return
     var task = TodoStore.getTaskById(root.store, taskId)
     if (!task) return
-    var tags = Array.isArray(task.tags) ? task.tags.slice() : []
+    var tags = []
+    if (TodoStore.isList(task.tags)) {
+      for (var ti = 0; ti < task.tags.length; ti++) tags.push(task.tags[ti])
+    }
     if (tags.indexOf(cleanTag) === -1) {
       tags.push(cleanTag)
       root.updateTodo(taskId, { tags: tags })
@@ -206,9 +244,13 @@ Item {
   function removeTagFromTask(taskId, tag) {
     var task = TodoStore.getTaskById(root.store, taskId)
     if (!task) return
-    var tags = Array.isArray(task.tags) ? task.tags.slice() : []
-    var newTags = tags.filter(function(t) { return t !== tag })
-    root.updateTodo(taskId, { tags: newTags })
+    var tags = []
+    if (TodoStore.isList(task.tags)) {
+      for (var ti = 0; ti < task.tags.length; ti++) {
+        if (task.tags[ti] !== tag) tags.push(task.tags[ti])
+      }
+    }
+    root.updateTodo(taskId, { tags: tags })
   }
 
   function activateSearch() {
@@ -239,7 +281,12 @@ Item {
   }
 
   onExpandedSubSectionChanged: {
-    if (root.expandedSubSection === "reminders") {
+    if (root.expandedSubSection === "dueDate") {
+      root.refreshReminderPresets()
+      Qt.callLater(function() {
+        root.ensureDueDateVisible(root.expandedDueDateIndex)
+      })
+    } else if (root.expandedSubSection === "reminders") {
       root.refreshReminderPresets()
       Qt.callLater(function() {
         root.ensureReminderVisible(root.expandedReminderIndex)
@@ -285,6 +332,21 @@ Item {
     return false
   }
 
+  function ensureDueDateVisible(idx) {
+    if (root.cursorIndex >= 0 && typeof todoListRepeater !== "undefined" && todoListRepeater && root.cursorIndex < todoListRepeater.count) {
+      var item = todoListRepeater.itemAt(root.cursorIndex)
+      if (item && item.ensureDueDateVisible) {
+        item.ensureDueDateVisible(idx)
+      }
+    }
+  }
+
+  onExpandedDueDateIndexChanged: {
+    if (root.expandedSubSection === "dueDate") {
+      root.ensureDueDateVisible(root.expandedDueDateIndex)
+    }
+  }
+
   function ensureReminderVisible(idx) {
     if (root.cursorIndex >= 0 && typeof todoListRepeater !== "undefined" && todoListRepeater && root.cursorIndex < todoListRepeater.count) {
       var item = todoListRepeater.itemAt(root.cursorIndex)
@@ -316,7 +378,9 @@ Item {
   }
 
   function handleEscape() {
-    return Logic.handleEscape(root)
+    var handled = Logic.handleEscape(root)
+    if (handled) root.keyboardNavActive = true
+    return handled
   }
 
   onVisibleChanged: {
@@ -327,6 +391,7 @@ Item {
       expandedTaskId = -1
       expandedViaKeyboard = false
       mouseMovementDetected = false
+      keyboardNavActive = false
       cursorActive = false
       focusSection = "tasks"
       showKeyHelp = false
@@ -345,6 +410,7 @@ Item {
       closeTaskSearch()
     } else {
       mouseMovementDetected = false
+      keyboardNavActive = false
       expandedViaKeyboard = false
       if (root.bindingsFilePath && loadBindingsProc) {
         loadBindingsProc.running = true
@@ -368,6 +434,7 @@ Item {
   onShowGitModalChanged: {
     if (showGitModal) {
       if (typeof gitModal !== "undefined" && gitModal) {
+        gitModal.keyboardNavActive = root.keyboardNavActive
         gitModal.open()
       }
     } else {
@@ -380,6 +447,7 @@ Item {
   onShowArchiveModalChanged: {
     if (showArchiveModal) {
       if (typeof archiveModal !== "undefined" && archiveModal) {
+        archiveModal.keyboardNavActive = root.keyboardNavActive
         archiveModal.open()
       }
     } else {
@@ -472,6 +540,7 @@ Item {
   }
 
   function handleMove(dx, dy) {
+    root.keyboardNavActive = true
     Logic.handleMove(root, dx, dy, TodoStore)
   }
 
@@ -479,10 +548,16 @@ Item {
 
   function handleActivate() {
     if (root._suppressActivateOnReturn) return
+    root.keyboardNavActive = true
     Logic.handleActivate(root, TodoStore)
   }
 
   function handleReturn() {
+    root.keyboardNavActive = true
+    if (root.showTaskMenu) {
+      Logic.handleReturn(root, TodoStore)
+      return
+    }
     root._suppressActivateOnReturn = true
     Qt.callLater(function() { root._suppressActivateOnReturn = false })
     Logic.handleReturn(root, TodoStore)
@@ -496,7 +571,7 @@ Item {
   }
 
   function handleDelete() {
-    Logic.handleDelete(root)
+    Logic.handleDelete(root, TodoStore)
   }
 
   property int holdDuration: 800
@@ -528,6 +603,7 @@ Item {
   }
 
   function startClearHold() {
+    if (root.completedCount <= 0) return
     if (root.holdDuration <= 0) {
       root.clearCompleted(root.currentFilter)
       return
@@ -544,74 +620,155 @@ Item {
   }
 
   function handleTextKey(text) {
+    root.keyboardNavActive = true
     Logic.handleTextKey(root, text, TodoStore)
   }
 
   function handleTab(direction) {
+    root.keyboardNavActive = true
     return Logic.handleTab(root, direction, TodoStore)
   }
 
   function triggerFooterButton(idx) {
     if (idx === 0) {
+      if (root.completedCount <= 0) return
       if (root.holdDuration <= 0) root.clearCompleted(root.currentFilter)
       else root.startClearHold()
+    } else if (idx === 1) {
+      root.openQuickAdd()
     }
-    else if (idx === 1) root.openArchive()
-    else if (idx === 2) {
-      var curId = null
-      if (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0) {
-        var ct = root.filteredTodos[root.cursorIndex]
-        if (ct) curId = ct.id
-      }
-      root.openEditor(curId)
-    }
-    else if (idx === 3) root.openQuickAdd()
   }
 
+  readonly property var _emptyTask: ({
+    id: "__ardoise_empty__",
+    title: "",
+    description: "",
+    profile: "",
+    repo: null,
+    tags: [],
+    location: null,
+    done: false,
+    createdAt: 0,
+    updatedAt: 0,
+    dueDate: null,
+    reminders: [],
+    reminder: null,
+    notified: false
+  })
   property var filteredTodos: []
+  property int taskSlotCount: 0
+  property int _filteredEpoch: 0
+  property bool _inFilterSwitch: false
+  property bool _suppressRowTransitions: false
 
-  function syncFilteredTodos() {
-    var next = TodoStore.getFilteredTodos(root.store, root.currentFilter, "all", "all", root.searchQuery)
-    if (!root.filteredTodos || root.filteredTodos.length !== next.length) {
-      root.filteredTodos = next
-      return
-    }
-    for (var i = 0; i < next.length; i++) {
-      if (root.filteredTodos[i].id !== next[i].id || root.filteredTodos[i].done !== next[i].done) {
-        root.filteredTodos = next
-        return
+  function syncVisibleProfiles() {
+    var next = TodoStore.getSortedProfiles(root.store, true, root.currentFilter)
+    if (root.visibleProfiles && root.visibleProfiles.length === next.length) {
+      var same = true
+      for (var i = 0; i < next.length; i++) {
+        if (root.visibleProfiles[i] !== next[i]) {
+          same = false
+          break
+        }
       }
+      if (same) return
     }
-    // Structure and order unchanged: update properties in-place so Repeater does not rebuild delegates
-    for (var j = 0; j < next.length; j++) {
-      var cur = root.filteredTodos[j]
-      var upd = next[j]
-      cur.title = upd.title
-      cur.description = upd.description
-      cur.profile = upd.profile
-      cur.repo = upd.repo
-      cur.tags = upd.tags
-      cur.location = upd.location
-      cur.reminder = upd.reminder
-      cur.notified = upd.notified
-      cur.updatedAt = upd.updatedAt
-      if (typeof todoListRepeater !== "undefined" && todoListRepeater && j < todoListRepeater.count) {
-        var delegate = todoListRepeater.itemAt(j)
-        if (delegate) {
-          if (typeof delegate.updateModelData === "function") {
-            delegate.updateModelData(upd)
-          } else {
-            delegate.modelData = upd
+    root.visibleProfiles = next
+  }
+
+  function checkExpandedSubSectionValidity(list) {
+    if (root.expandedTaskId && root.expandedSubSection === "codebase") {
+      var expTask = null
+      if (TodoStore.isList(list)) {
+        for (var k = 0; k < list.length; k++) {
+          if (list[k].id === root.expandedTaskId) {
+            expTask = list[k]
+            break
           }
         }
       }
+      if (!expTask || !expTask.location || !expTask.location.localPath) {
+        root.expandedSubSection = "header"
+      }
     }
   }
 
-  onSearchQueryChanged: syncFilteredTodos()
-  onStoreChanged: syncFilteredTodos()
+  function syncFilteredTodos(suppressTransitions) {
+    var next = TodoStore.getFilteredTodos(root.store, root.currentFilter, "all", "all", root.searchQuery)
+    var sameStructure = Boolean(root.filteredTodos && root.filteredTodos.length === next.length)
+    if (sameStructure) {
+      for (var i = 0; i < next.length; i++) {
+        if (root.filteredTodos[i].id !== next[i].id || root.filteredTodos[i].done !== next[i].done) {
+          sameStructure = false
+          break
+        }
+      }
+    }
+    if (sameStructure) {
+      // Structure and order unchanged: update properties in-place so Repeater does not rebuild delegates
+      for (var j = 0; j < next.length; j++) {
+        var cur = root.filteredTodos[j]
+        var upd = next[j]
+        cur.title = upd.title
+        cur.description = upd.description
+        cur.profile = upd.profile
+        cur.repo = upd.repo
+        cur.tags = upd.tags
+        cur.location = upd.location
+        cur.dueDate = upd.dueDate
+        cur.reminders = upd.reminders
+        cur.reminder = upd.reminder
+        cur.notified = upd.notified
+        cur.updatedAt = upd.updatedAt
+        if (typeof todoListRepeater !== "undefined" && todoListRepeater && j < todoListRepeater.count) {
+          var delegate = todoListRepeater.itemAt(j)
+          if (delegate && typeof delegate.updateModelData === "function") {
+            delegate.updateModelData(upd)
+          }
+        }
+      }
+      root.checkExpandedSubSectionValidity(next)
+      return
+    }
+
+    var doSuppress = Boolean(suppressTransitions)
+    if (doSuppress) {
+      root._suppressRowTransitions = true
+    }
+
+    root._filteredEpoch++
+    root.filteredTodos = next
+    if (next.length > root.taskSlotCount) {
+      root.taskSlotCount = next.length
+    } else if (!doSuppress) {
+      var totalStoreTodos = (root.store && TodoStore.isList(root.store.todos)) ? root.store.todos.length : 0
+      var cap = Math.max(24, totalStoreTodos)
+      if (root.taskSlotCount > cap) {
+        root.taskSlotCount = Math.max(next.length, cap)
+      }
+    }
+    if (doSuppress && root.expandedTaskId === -1 && typeof todoListFlickable !== "undefined" && todoListFlickable) {
+      todoListFlickable.contentY = 0
+    }
+    root.checkExpandedSubSectionValidity(next)
+
+    if (doSuppress) {
+      Qt.callLater(function() {
+        root._suppressRowTransitions = false
+      })
+    }
+  }
+
+  onSearchQueryChanged: syncFilteredTodos(true)
+  onStoreChanged: {
+    syncVisibleProfiles()
+    if (!root._inFilterSwitch) {
+      syncFilteredTodos(false)
+    }
+  }
   Component.onCompleted: {
-    syncFilteredTodos()
+    syncVisibleProfiles()
+    syncFilteredTodos(true)
     if (root.bindingsFilePath && loadBindingsProc) {
       loadBindingsProc.running = true
     }
@@ -669,9 +826,11 @@ Item {
   }
 
   property var reminderPresets: TodoStore.getReminderPresets()
+  property var dueDatePresets: TodoStore.getDueDatePresets()
 
   function refreshReminderPresets() {
     reminderPresets = TodoStore.getReminderPresets()
+    dueDatePresets = TodoStore.getDueDatePresets()
   }
   readonly property bool activeFocusBlocked: Boolean(
     (newTodoField && newTodoField.activeFocus) ||
@@ -681,12 +840,14 @@ Item {
     root.showKeyHelp ||
     root.showGitModal ||
     root.showArchiveModal ||
+    root.showDatePickerModal ||
     root.showReminderPickerModal ||
     (root.editingTaskId !== undefined && root.editingTaskId !== null && root.editingTaskId !== -1) ||
     (root.activeSearchTaskId !== undefined && root.activeSearchTaskId !== null && root.activeSearchTaskId !== -1) ||
     (typeof helpModal !== "undefined" && helpModal && (helpModal.isOpen || helpModal.searchFieldActiveFocus)) ||
     (typeof gitModal !== "undefined" && gitModal && gitModal.isOpen) ||
     (typeof archiveModal !== "undefined" && archiveModal && archiveModal.isOpen) ||
+    (typeof datePickerModal !== "undefined" && datePickerModal && datePickerModal.isOpen) ||
     (typeof reminderPickerModal !== "undefined" && reminderPickerModal && reminderPickerModal.isOpen)
   )
 
@@ -734,11 +895,10 @@ Item {
     savePendingNotes()
     if (barWidget) {
       barWidget.addTodo(title, description, profile, reminder)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.addTodo(root.store, title, description, profile, reminder)
     }
-    syncFilteredTodos()
   }
 
   function applyToggleTodo(id) {
@@ -748,11 +908,10 @@ Item {
     }
     if (barWidget) {
       barWidget.toggleTodo(id)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.toggleTodo(root.store, id)
     }
-    syncFilteredTodos()
   }
 
   function flushPendingCompletions() {
@@ -814,21 +973,43 @@ Item {
     savePendingNotes()
     if (barWidget) {
       barWidget.removeTodo(id)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.removeTodo(root.store, id)
     }
-    syncFilteredTodos()
   }
 
   function updateTodo(id, fields) {
     if (barWidget) {
       barWidget.updateTodo(id, fields)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.updateTodo(root.store, id, fields)
     }
-    syncFilteredTodos()
+  }
+
+  function saveStore(newStore, actionName) {
+    if (barWidget && typeof barWidget.saveStore === "function") {
+      barWidget.saveStore(newStore, actionName)
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
+    } else {
+      root.store = newStore
+    }
+  }
+
+  function addReminder(taskId, reminderTime, label) {
+    var newStore = TodoStore.addReminder(root.store, taskId, reminderTime, label)
+    root.saveStore(newStore, "Add reminder")
+  }
+
+  function removeReminder(taskId, reminderIdOrIdx) {
+    var newStore = TodoStore.removeReminder(root.store, taskId, reminderIdOrIdx)
+    root.saveStore(newStore, "Remove reminder")
+  }
+
+  function clearReminders(taskId) {
+    var newStore = TodoStore.clearReminders(root.store, taskId)
+    root.saveStore(newStore, "Clear reminders")
   }
 
   function startEditingTask(id) {
@@ -861,9 +1042,10 @@ Item {
   function clearCompleted(profile) {
     flushPendingCompletions()
     savePendingNotes()
+    var clearedCount = root.completedCount
     if (barWidget) {
       barWidget.clearCompleted(profile)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       var res = TodoStore.archiveCompleted(root.store, profile, "")
       root.store = res.updatedStore
@@ -871,9 +1053,11 @@ Item {
     root.pendingCompletionIds = []
     root.slidingOutTaskIds = []
     root.justCompletedTaskIds = []
-    syncFilteredTodos()
     if (root.filteredTodos && root.cursorIndex >= root.filteredTodos.length) {
       root.cursorIndex = Math.max(0, root.filteredTodos.length - 1)
+    }
+    if (clearedCount > 0) {
+      root.showFeedback("Cleared " + clearedCount + " done", "󰃢")
     }
   }
 
@@ -881,11 +1065,10 @@ Item {
     savePendingNotes()
     if (barWidget) {
       barWidget.addProfile(name)
-      if (barWidget.store) root.store = barWidget.store
+      if (barWidget.store && root.store !== barWidget.store) root.store = barWidget.store
     } else {
       root.store = TodoStore.addProfile(root.store, name)
     }
-    syncFilteredTodos()
   }
 
   // ---- Task context menu (K) -------------------------------------------------
@@ -904,6 +1087,7 @@ Item {
     root.focusSection = "tasks"
     root.cursorActive = true
     root.savePendingNotes()
+    root.releaseFocus()
     root.taskMenuItems = Logic.getTaskMenuItems(task)
     root.taskMenuIndex = 0
     root.taskMenuTitle = TodoStore.capitalizeTitle(String(task.title || ""))
@@ -939,8 +1123,43 @@ Item {
     root.taskMenuIndex = 0
   }
 
+  property string feedbackMessage: ""
+  property string feedbackIcon: "󰅍"
+  property var copiedTaskId: null
+
+  Timer {
+    id: feedbackTimer
+    interval: 2200
+    repeat: false
+    onTriggered: {
+      root.feedbackMessage = ""
+    }
+  }
+
+  Timer {
+    id: copiedFlashTimer
+    interval: 320
+    repeat: false
+    onTriggered: {
+      root.copiedTaskId = null
+    }
+  }
+
+  function showFeedback(message, customIcon) {
+    if (!message) return
+    root.feedbackMessage = String(message)
+    root.feedbackIcon = customIcon || "󰅍"
+    feedbackTimer.restart()
+  }
+
+  function flashCopiedTask(taskId) {
+    if (taskId === undefined || taskId === null) return
+    root.copiedTaskId = taskId
+    copiedFlashTimer.restart()
+  }
+
   property string pendingClipboardText: ""
-  property string pendingClipboardLabel: ""
+  property bool clipboardRestartPending: false
 
   Process {
     id: clipboardProc
@@ -951,28 +1170,36 @@ Item {
       clipboardProc.stdinEnabled = false
     }
     onExited: function(code) {
-      if (code === 0 && root.pendingClipboardLabel) {
-        Quickshell.execDetached(["notify-send", "-a", "Ardoise", "-i", "edit-copy", "Copied to clipboard", root.pendingClipboardLabel])
+      if (root.clipboardRestartPending) {
+        root.clipboardRestartPending = false
+        clipboardProc.stdinEnabled = true
+        clipboardProc.running = true
       }
     }
   }
 
-  function copyToClipboard(text, label) {
+  function copyToClipboard(text, label, taskId) {
     if (!text) return
     Quickshell.clipboardText = String(text)
     root.pendingClipboardText = String(text)
-    root.pendingClipboardLabel = label || ""
-    if (clipboardProc.running) {
-      clipboardProc.running = false
+    root.showFeedback(label || "Copied", "󰅍")
+    if (taskId !== undefined && taskId !== null) {
+      root.flashCopiedTask(taskId)
     }
-    clipboardProc.stdinEnabled = true
-    clipboardProc.running = true
+    if (clipboardProc.running) {
+      root.clipboardRestartPending = true
+      clipboardProc.running = false
+    } else {
+      root.clipboardRestartPending = false
+      clipboardProc.stdinEnabled = true
+      clipboardProc.running = true
+    }
   }
 
   function copySelectedTask() {
     var task = root.currentTask()
     if (!task) return
-    root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Task copied for LLM")
+    root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Copied for LLM", task.id)
   }
 
   function activateTaskMenuItem(actionId) {
@@ -981,11 +1208,11 @@ Item {
     root.closeTaskMenu()
     if (!task || !id) return
     if (id === "copy_llm") {
-      root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Task copied for LLM")
+      root.copyToClipboard(TodoStore.formatTaskForLLM(task), "Copied for LLM", task.id)
     } else if (id === "copy_title") {
-      root.copyToClipboard(TodoStore.capitalizeTitle(String(task.title || "")), "Title copied")
+      root.copyToClipboard(TodoStore.capitalizeTitle(String(task.title || "")), "Title copied", task.id)
     } else if (id === "copy_notes") {
-      root.copyToClipboard(String(task.description || ""), "Notes copied")
+      root.copyToClipboard(String(task.description || ""), "Notes copied", task.id)
     } else if (id === "open_codebase") {
       root.openCodebase(task)
     } else if (id === "edit_task") {
@@ -1001,6 +1228,9 @@ Item {
 
   // ---- Archive browser (d) ---------------------------------------------------
   function openArchiveModal() {
+    if (typeof archiveBtnHover !== "undefined" && archiveBtnHover && archiveBtnHover.hovered) {
+      root.keyboardNavActive = false
+    }
     root.savePendingNotes()
     root.releaseFocus()
     root.showArchiveModal = true
@@ -1010,8 +1240,26 @@ Item {
     root.showArchiveModal = false
   }
 
+  // ---- Custom date picker (due date) ----------------------------------------
+  function openCustomDatePicker(task) {
+    savePendingNotes()
+    root.releaseFocus()
+    var t = task || root.currentTask()
+    if (!t) return
+    root.datePickerTask = t
+    root.showDatePickerModal = true
+    if (datePickerModal && datePickerModal.open) {
+      datePickerModal.open(t.dueDate || "")
+    }
+  }
+
+  function closeDatePickerModal() {
+    root.showDatePickerModal = false
+    root.datePickerTask = null
+  }
+
   // ---- Custom reminder picker -----------------------------------------------
-  function openCustomReminderPicker(task) {
+  function openCustomReminderPicker(task, initialIso) {
     savePendingNotes()
     root.releaseFocus()
     var t = task || root.currentTask()
@@ -1019,7 +1267,7 @@ Item {
     root.reminderPickerTask = t
     root.showReminderPickerModal = true
     if (reminderPickerModal && reminderPickerModal.open) {
-      reminderPickerModal.open(t.reminder || "")
+      reminderPickerModal.open(initialIso || "")
     }
   }
 
@@ -1086,20 +1334,29 @@ Item {
   }
 
   onCurrentFilterChanged: {
-    syncFilteredTodos()
-    flushPendingCompletions()
+    root._inFilterSwitch = true
     savePendingNotes()
+    flushPendingCompletions()
+    root._inFilterSwitch = false
+    syncVisibleProfiles()
+    syncFilteredTodos(true)
     Qt.callLater(function() { root.ensureProfileVisible(root.currentFilter) })
   }
 
-  implicitWidth: content.implicitWidth
-  implicitHeight: content.implicitHeight
+  implicitWidth: Math.max(topSection.implicitWidth, bottomSection.implicitWidth)
+  implicitHeight: topSection.implicitHeight + bottomSection.implicitHeight + Style.space(16) + (root.filteredTodos.length > 0 ? Math.min(Style.space(492), todoListCol.implicitHeight) : emptyStateText.implicitHeight)
 
-  Column {
+  Item {
     id: content
-    width: parent.width
-    spacing: Style.space(8)
-    opacity: (root.showKeyHelp || root.showGitModal) ? 0 : 1
+    anchors.fill: parent
+    opacity: (root.showKeyHelp || root.showGitModal || root.showArchiveModal) ? 0 : 1
+
+    Column {
+      id: topSection
+      anchors.top: parent.top
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
     // Header
     Item {
@@ -1199,6 +1456,52 @@ Item {
         }
 
         PanelActionButton {
+          id: archiveBtn
+          size: Style.space(26)
+          iconText: "󰋚"
+          fontSize: Style.font.subtitle
+          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          foreground: root.showArchiveModal ? Color.accent : Color.muted
+          hoverColor: Color.accent
+          tooltipText: ""
+          onClicked: root.openArchiveModal()
+
+          HoverHandler { id: archiveBtnHover }
+          Ui.ShortcutToolTip {
+            visible: archiveBtnHover.hovered
+            description: "Open Archive & Trash (restore completed or deleted tasks)"
+            shortcut: "d"
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          }
+        }
+
+        PanelActionButton {
+          id: gitBtn
+          size: Style.space(26)
+          iconText: "󰊢"
+          fontSize: Style.font.subtitle
+          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          foreground: root.showGitModal ? Color.accent : Color.muted
+          hoverColor: Color.accent
+          tooltipText: ""
+          onClicked: {
+            root.keyboardNavActive = false
+            root.showGitModal = !root.showGitModal
+            if (!root.showGitModal) {
+              root.releaseFocus()
+            }
+          }
+
+          HoverHandler { id: gitBtnHover }
+          Ui.ShortcutToolTip {
+            visible: gitBtnHover.hovered
+            description: "Git Snapshots & Undo"
+            shortcut: "u"
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+          }
+        }
+
+        PanelActionButton {
           id: helpBtn
           size: Style.space(26)
           iconText: "󰞋"
@@ -1233,31 +1536,6 @@ Item {
             radius: width / 2
             color: Color.accent
             visible: root.hasNewRelease && !root.dismissedReleaseBanner && !root.showKeyHelp
-          }
-        }
-
-        PanelActionButton {
-          id: gitBtn
-          size: Style.space(26)
-          iconText: "󰊢"
-          fontSize: Style.font.subtitle
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          foreground: root.showGitModal ? Color.accent : Color.muted
-          hoverColor: Color.accent
-          tooltipText: ""
-          onClicked: {
-            root.showGitModal = !root.showGitModal
-            if (!root.showGitModal) {
-              root.releaseFocus()
-            }
-          }
-
-          HoverHandler { id: gitBtnHover }
-          Ui.ShortcutToolTip {
-            visible: gitBtnHover.hovered
-            description: "Git Snapshots & Undo"
-            shortcut: "u"
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
           }
         }
 
@@ -1544,7 +1822,7 @@ Item {
             Rectangle {
               id: profPill
               required property string modelData
-              readonly property int count: TodoStore.getPendingCount(root.store, modelData)
+              readonly property int count: (root.profilePendingCounts && root.profilePendingCounts[modelData]) ? root.profilePendingCounts[modelData] : 0
               implicitWidth: profPillRow.implicitWidth + Style.space(10)
               implicitHeight: Style.space(24)
               radius: implicitHeight / 2
@@ -1934,6 +2212,7 @@ Item {
             root.footerButtonIndex = 0
           }
           root.cursorActive = true
+          root.keyboardNavActive = true
           root.releaseFocus()
         }
 
@@ -1948,6 +2227,7 @@ Item {
             root.footerButtonIndex = 0
           }
           root.cursorActive = true
+          root.keyboardNavActive = true
           root.releaseFocus()
         }
 
@@ -1962,6 +2242,7 @@ Item {
             root.footerButtonIndex = 0
           }
           root.cursorActive = true
+          root.keyboardNavActive = true
           root.releaseFocus()
         }
 
@@ -2000,37 +2281,86 @@ Item {
         }
       }
     }
-
-    // Empty state
-    Text {
-      visible: root.filteredTodos.length === 0
-      text: (root.searchActive && root.searchQuery.trim().length > 0)
-        ? ('󰍉 No tasks matching "' + (root.searchQuery.length > 25 ? (root.searchQuery.slice(0, 22) + "…") : root.searchQuery) + '"\nPress Esc to clear search')
-        : (root.currentFilter === "all"
-            ? "No tasks yet. Type a task above and press Enter!"
-            : ("No tasks in #" + (root.currentFilter.length > 20 ? (root.currentFilter.slice(0, 18) + "…") : root.currentFilter) + ". Add one above!"))
-      color: root.secondaryText
-      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-      font.pixelSize: Style.font.caption
-      font.italic: true
-      horizontalAlignment: Text.AlignHCenter
-      wrapMode: Text.Wrap
-      width: parent.width
-      topPadding: Style.space(8)
-      bottomPadding: Style.space(8)
     }
 
-    // Task items list
-    Flickable {
-      id: todoListFlickable
-      visible: root.filteredTodos.length > 0
-      width: parent.width
-      implicitHeight: Math.min(Style.space(420), todoListCol.implicitHeight)
-      contentHeight: todoListCol.implicitHeight
+    // Flexible task viewport filling space between top controls and pinned bottom footer
+    Item {
+      id: taskViewport
+      anchors.top: topSection.bottom
+      anchors.topMargin: Style.space(8)
+      anchors.bottom: bottomSection.top
+      anchors.bottomMargin: Style.space(8)
+      anchors.left: parent.left
+      anchors.right: parent.right
       clip: true
-      boundsBehavior: Flickable.StopAtBounds
+
+      // Empty state
+      Text {
+        id: emptyStateText
+        visible: root.filteredTodos.length === 0
+        anchors.centerIn: parent
+        width: parent.width
+        text: (root.searchActive && root.searchQuery.trim().length > 0)
+          ? ('󰍉 No tasks matching "' + (root.searchQuery.length > 25 ? (root.searchQuery.slice(0, 22) + "…") : root.searchQuery) + '"\nPress Esc to clear search')
+          : (root.currentFilter === "all"
+              ? "No tasks yet. Type a task above and press Enter!"
+              : ("No tasks in #" + (root.currentFilter.length > 20 ? (root.currentFilter.slice(0, 18) + "…") : root.currentFilter) + ". Add one above!"))
+        textFormat: Text.PlainText
+        color: root.secondaryText
+        font.family: root.bar ? root.bar.fontFamily : Style.font.family
+        font.pixelSize: Style.font.caption
+        font.italic: true
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        topPadding: Style.space(8)
+        bottomPadding: Style.space(8)
+      }
+
+      // Lazy-loaded empty-tab companion perched on the trailing edge of
+      // emptyStateText so the sentence acts as a dock ledge. Unloads completely
+      // when tasks exist, search has no matches, a modal is open, or the panel
+      // is closed (0% idle overhead).
+      Loader {
+        id: emptyBuddyLoader
+        active: root.showEmptyBuddy
+        visible: active
+        enabled: false
+        readonly property real _trailingX: LayoutMirroring.enabled
+          ? (emptyStateText.x + (emptyStateText.width - emptyStateText.paintedWidth) / 2)
+          : (emptyStateText.x + (emptyStateText.width + emptyStateText.paintedWidth) / 2)
+        readonly property real _dockAnchorX: item ? item.dockAnchorX : Style.spaceReal(33.5)
+        readonly property real _dockY: item ? item.dockY : Style.spaceReal(63)
+        readonly property real _buddyWidth: item ? item.width : Style.spaceReal(88)
+        x: Math.max(0, Math.min(
+             Math.max(0, taskViewport.width - _buddyWidth),
+             Math.round(LayoutMirroring.enabled
+               ? (_trailingX - (_buddyWidth - _dockAnchorX))
+               : (_trailingX - _dockAnchorX))))
+        y: Math.max(0, Math.round(emptyStateText.y + emptyStateText.topPadding - _dockY))
+        sourceComponent: Component {
+          Ui.EmptyStateBuddy {
+            bodyColor: Color.accent
+            laptopColor: root.barForeground
+            screenColor: Color.accent
+            bulbColor: root.warningColor
+            mutedColor: root.secondaryText
+            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+            userTyping: newTodoField.text.trim().length > 0
+          }
+        }
+      }
+
+      // Task items list
+      Flickable {
+        id: todoListFlickable
+        visible: root.filteredTodos.length > 0
+        anchors.fill: parent
+        contentHeight: todoListCol.implicitHeight
+        clip: true
+        boundsBehavior: Flickable.StopAtBounds
 
       Behavior on contentY {
+        enabled: !root._suppressRowTransitions
         NumberAnimation { duration: 160; easing.type: Easing.OutCubic }
       }
 
@@ -2050,25 +2380,35 @@ Item {
 
         Repeater {
           id: todoListRepeater
-          model: root.filteredTodos
+          model: root.taskSlotCount
 
           Item {
             id: delegateRoot
-            required property var modelData
             required property int index
+            property var _inPlaceData: null
+            property int _inPlaceEpoch: -1
+            readonly property var modelData: (_inPlaceEpoch === root._filteredEpoch && _inPlaceData)
+              ? _inPlaceData
+              : ((index >= 0 && index < root.filteredTodos.length) ? root.filteredTodos[index] : root._emptyTask)
+            readonly property bool hasTask: Boolean(delegateRoot.modelData && delegateRoot.modelData.id !== "__ardoise_empty__")
 
-            readonly property bool isPendingCompletion: root.pendingCompletionIds.indexOf(delegateRoot.modelData.id) !== -1
-            readonly property bool isSlidingOut: root.slidingOutTaskIds.indexOf(delegateRoot.modelData.id) !== -1
-            readonly property bool isJustCompleted: root.justCompletedTaskIds.indexOf(delegateRoot.modelData.id) !== -1
-            readonly property bool isDone: Boolean(delegateRoot.modelData.done || isPendingCompletion)
-            readonly property bool isFirstCompleted: delegateRoot.modelData.done && !isPendingCompletion && (delegateRoot.index === 0 || !root.filteredTodos[delegateRoot.index - 1].done)
-            readonly property bool isHiddenByFold: delegateRoot.modelData.done && !isPendingCompletion && !root.completedFoldOpen
-            readonly property bool isTargetedByClear: delegateRoot.isDone && (!root.currentFilter || root.currentFilter === "all" || delegateRoot.modelData.profile === root.currentFilter)
+            readonly property bool isPendingCompletion: delegateRoot.hasTask && (root.pendingCompletionIds.indexOf(delegateRoot.modelData.id) !== -1)
+            readonly property bool isSlidingOut: delegateRoot.hasTask && (root.slidingOutTaskIds.indexOf(delegateRoot.modelData.id) !== -1)
+            readonly property bool isJustCompleted: delegateRoot.hasTask && (root.justCompletedTaskIds.indexOf(delegateRoot.modelData.id) !== -1)
+            readonly property bool isDone: delegateRoot.hasTask && Boolean(delegateRoot.modelData.done || isPendingCompletion)
+            readonly property bool isFirstCompleted: delegateRoot.hasTask && delegateRoot.modelData.done && !isPendingCompletion && (delegateRoot.index === 0 || (delegateRoot.index - 1 < root.filteredTodos.length && root.filteredTodos[delegateRoot.index - 1] && !root.filteredTodos[delegateRoot.index - 1].done))
+            readonly property bool isHiddenByFold: delegateRoot.hasTask && delegateRoot.modelData.done && !isPendingCompletion && !root.completedFoldOpen
+            readonly property bool isTargetedByClear: delegateRoot.hasTask && delegateRoot.isDone && (!root.currentFilter || root.currentFilter === "all" || delegateRoot.modelData.profile === root.currentFilter)
 
-            readonly property alias descAreaInstance: itemRow.descAreaInstance
+            readonly property var descAreaInstance: itemRow.descAreaInstance
             function updateModelData(data) {
-              delegateRoot.modelData = data
-              if (itemRow) itemRow.modelData = data
+              delegateRoot._inPlaceData = data || root._emptyTask
+              delegateRoot._inPlaceEpoch = root._filteredEpoch
+            }
+            function ensureDueDateVisible(idx) {
+              if (itemRow && itemRow.ensureDueDateVisible) {
+                itemRow.ensureDueDateVisible(idx)
+              }
             }
             function ensureReminderVisible(idx) {
               if (itemRow && itemRow.ensureReminderVisible) {
@@ -2091,20 +2431,29 @@ Item {
               }
             }
 
+            readonly property bool showRowSep: delegateRoot.hasTask &&
+              !delegateRoot.isHiddenByFold &&
+              !delegateRoot.isSlidingOut &&
+              (delegateRoot.index < root.filteredTodos.length - 1) &&
+              !(!delegateRoot.modelData.done &&
+                root.filteredTodos[delegateRoot.index + 1] &&
+                root.filteredTodos[delegateRoot.index + 1].done &&
+                root.pendingCompletionIds.indexOf(root.filteredTodos[delegateRoot.index + 1].id) === -1)
+
             width: parent.width
-            visible: (!isHiddenByFold || isFirstCompleted) && (implicitHeight > 0)
+            visible: delegateRoot.hasTask && (!isHiddenByFold || isFirstCompleted)
             clip: isSlidingOut
             implicitHeight: {
-              if (isSlidingOut) return 0
+              if (!delegateRoot.hasTask || isSlidingOut) return 0
               var h = 0
-              if (isFirstCompleted) h += completedHeader.implicitHeight + (isHiddenByFold ? 0 : Style.space(4))
-              if (!isHiddenByFold) h += itemRow.implicitHeight + (rowSep.visible ? (rowSep.implicitHeight + Style.space(4)) : 0)
+              if (isFirstCompleted) h += Style.space(26) + (isHiddenByFold ? 0 : Style.space(4))
+              if (!isHiddenByFold) h += itemRow.implicitHeight + (delegateRoot.showRowSep ? (rowSep.implicitHeight + Style.space(4)) : 0)
               return h
             }
             height: implicitHeight
 
             Behavior on implicitHeight {
-              enabled: delegateRoot.isSlidingOut || delegateRoot.isHiddenByFold
+              enabled: !root._suppressRowTransitions && (delegateRoot.isSlidingOut || delegateRoot.isHiddenByFold)
               NumberAnimation { duration: 250; easing.type: Easing.InOutQuad }
             }
 
@@ -2115,7 +2464,7 @@ Item {
               anchors.top: parent.top
               anchors.left: parent.left
               anchors.right: parent.right
-              implicitHeight: visible ? Style.space(26) : 0
+              implicitHeight: delegateRoot.isFirstCompleted ? Style.space(26) : 0
               height: implicitHeight
 
               // Left divider line
@@ -2192,36 +2541,61 @@ Item {
 
             Rectangle {
               id: itemRow
-              property var modelData: delegateRoot.modelData
-              property int index: delegateRoot.index
+              readonly property var modelData: delegateRoot.modelData
+              readonly property int index: delegateRoot.index
               anchors.top: delegateRoot.isFirstCompleted ? completedHeader.bottom : parent.top
               anchors.topMargin: delegateRoot.isFirstCompleted ? Style.space(4) : 0
               anchors.left: parent.left
               anchors.right: parent.right
-              visible: !delegateRoot.isHiddenByFold
+              visible: delegateRoot.hasTask && !delegateRoot.isHiddenByFold
 
-              readonly property alias descAreaInstance: descArea
-              readonly property bool hasNotes: Boolean(itemRow.modelData.description && itemRow.modelData.description.trim().length > 0)
-              readonly property bool hasChips: Boolean(itemRow.modelData.repo || (itemRow.modelData.tags && itemRow.modelData.tags.length > 0) || itemRow.modelData.reminder)
+              readonly property var descAreaInstance: expandedDetailsLoader.item ? expandedDetailsLoader.item.descAreaInstance : null
+              readonly property bool hasNotes: delegateRoot.hasTask && Boolean(itemRow.modelData.description && itemRow.modelData.description.trim().length > 0)
+              readonly property var dueDateState: delegateRoot.hasTask ? TodoStore.getDueDateState(itemRow.modelData.dueDate, itemRow.isDone) : ({ valid: false, isOverdue: false, isDueToday: false, isUpcoming: false })
+              readonly property string formattedDueDate: (delegateRoot.hasTask && itemRow.modelData.dueDate) ? TodoStore.formatDueDate(itemRow.modelData.dueDate) : ""
+              readonly property var reminderState: delegateRoot.hasTask ? TodoStore.getReminderChipState(itemRow.modelData) : ({ hasReminders: false, isOverdue: false, isDueToday: false, isFired: false })
+              readonly property string formattedReminderText: (delegateRoot.hasTask && itemRow.reminderState.hasReminders) ? TodoStore.formatReminderBadge(
+                (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0)
+                  ? itemRow.modelData.reminders
+                  : itemRow.modelData.reminder
+              ) : ""
+              readonly property var taskTags: (delegateRoot.hasTask && TodoStore.isList(itemRow.modelData.tags)) ? itemRow.modelData.tags : []
+              property int tagSlotCount: 0
+              onTaskTagsChanged: {
+                if (taskTags.length > tagSlotCount) {
+                  tagSlotCount = taskTags.length
+                }
+              }
+              readonly property bool hasChips: delegateRoot.hasTask && Boolean(
+                (itemRow.dueDateState.valid && itemRow.formattedDueDate.length > 0) ||
+                (itemRow.reminderState.hasReminders && itemRow.formattedReminderText.length > 0) ||
+                itemRow.modelData.repo ||
+                (itemRow.taskTags.length > 0)
+              )
               readonly property bool hasBadges: hasChips
-              readonly property bool isEditing: root.editingTaskId === itemRow.modelData.id
-              readonly property bool isCursorSelected: root.cursorActive && (root.focusSection === "tasks") && (delegateRoot.index === root.cursorIndex)
+              readonly property bool isEditing: delegateRoot.hasTask && (root.editingTaskId === itemRow.modelData.id)
+              readonly property bool isCursorSelected: delegateRoot.hasTask && root.cursorActive && (root.focusSection === "tasks") && (delegateRoot.index === root.cursorIndex)
               readonly property bool isHeaderFocused: isEditing || (isCursorSelected && (!isExpanded || root.expandedSubSection === "header"))
-              readonly property bool isExpanded: root.expandedTaskId === itemRow.modelData.id
+              readonly property bool isExpanded: delegateRoot.hasTask && (root.expandedTaskId === itemRow.modelData.id)
               readonly property bool isDone: delegateRoot.isDone
-              readonly property bool isOverdueTask: !isDone && TodoStore.isOverdue(itemRow.modelData)
-              readonly property bool isDueTodayTask: !isDone && !isOverdueTask && Boolean(itemRow.modelData.reminder) && (new Date(itemRow.modelData.reminder).toDateString() === new Date().toDateString())
+              readonly property bool isOverdueTask: delegateRoot.hasTask && !isDone && TodoStore.isOverdue(itemRow.modelData)
+              readonly property bool isDueTodayTask: delegateRoot.hasTask && !isDone && !isOverdueTask && TodoStore.isTaskDueToday(itemRow.modelData)
+
+              function ensureDueDateVisible(idx) {
+                if (expandedDetailsLoader.item && typeof expandedDetailsLoader.item.ensureDueDateVisible === "function") {
+                  expandedDetailsLoader.item.ensureDueDateVisible(idx)
+                }
+              }
 
               function ensureReminderVisible(idx) {
-                if (reminderPillsFlickable) {
-                  reminderPillsFlickable.ensureVisible(idx)
+                if (expandedDetailsLoader.item && typeof expandedDetailsLoader.item.ensureReminderVisible === "function") {
+                  expandedDetailsLoader.item.ensureReminderVisible(idx)
                 }
               }
 
               function ensureReassignProfileVisible(idx) {
-                if (profReassignFlickable) {
-                  if (idx < 0) profReassignFlickable.resetScroll()
-                  else profReassignFlickable.ensureVisible(idx)
+                if (expandedDetailsLoader.item && typeof expandedDetailsLoader.item.ensureReassignProfileVisible === "function") {
+                  expandedDetailsLoader.item.ensureReassignProfileVisible(idx)
                 }
               }
 
@@ -2235,7 +2609,7 @@ Item {
 
               width: parent.width
               clip: (itemRowHeightAnim && itemRowHeightAnim.running) || delegateRoot.isSlidingOut
-              implicitHeight: delegateRoot.isHiddenByFold ? 0 : (isExpanded
+              implicitHeight: (!delegateRoot.hasTask || delegateRoot.isHiddenByFold) ? 0 : (isExpanded
                 ? (expandedContent.implicitHeight + Style.space(16))
                 : (Style.space(34) + (hasNotes ? Style.space(18) : 0) + (hasBadges ? Style.space(22) : 0)))
               height: implicitHeight
@@ -2255,6 +2629,7 @@ Item {
               opacity: delegateRoot.isSlidingOut ? 0.0 : 1.0
 
               Behavior on opacity {
+                enabled: !root._suppressRowTransitions
                 NumberAnimation { duration: 220 }
               }
 
@@ -2264,6 +2639,7 @@ Item {
                   y: delegateRoot.isSlidingOut ? Style.space(24) : 0
 
                   Behavior on y {
+                    enabled: !root._suppressRowTransitions
                     NumberAnimation { duration: 250; easing.type: Easing.InCubic }
                   }
                 },
@@ -2280,6 +2656,21 @@ Item {
                   }
                 }
               ]
+
+              Rectangle {
+                id: copyFlashOverlay
+                anchors.fill: parent
+                radius: itemRow.radius
+                color: Color.accent
+                opacity: (delegateRoot.hasTask && root.copiedTaskId === itemRow.modelData.id) ? 0.18 : 0.0
+                visible: opacity > 0
+                z: 0
+
+                Behavior on opacity {
+                  enabled: !root._suppressRowTransitions
+                  NumberAnimation { duration: 180; easing.type: Easing.OutQuad }
+                }
+              }
 
               Rectangle {
                 id: deleteTintOverlay
@@ -2346,9 +2737,10 @@ Item {
                 NumberAnimation { target: rowSlideTranslate; property: "y"; to: 0; duration: 260; easing.type: Easing.OutBack }
               }
 
-              Behavior on color { ColorAnimation { duration: 150 } }
+              Behavior on color { enabled: !root._suppressRowTransitions; ColorAnimation { duration: 150 } }
 
               Behavior on implicitHeight {
+                enabled: !root._suppressRowTransitions
                 NumberAnimation {
                   id: itemRowHeightAnim
                   duration: 200
@@ -2367,8 +2759,10 @@ Item {
 
               onIsExpandedChanged: {
                 if (itemRow.isExpanded) {
-                  root.descArea = descArea
-                  var profs = TodoStore.getSortedProfiles(root.store, false, "")
+                  if (expandedDetailsLoader.item && expandedDetailsLoader.item.descAreaInstance) {
+                    root.descArea = expandedDetailsLoader.item.descAreaInstance
+                  }
+                  var profs = root.allSortedProfiles
                   var curIdx = profs.indexOf(itemRow.modelData.profile)
                   if (curIdx >= 0) {
                     root.expandedProfileIndex = curIdx
@@ -2378,13 +2772,14 @@ Item {
                       }
                     })
                   }
-                } else if (root.descArea === descArea) {
+                } else if (root.descArea && expandedDetailsLoader.item && root.descArea === expandedDetailsLoader.item.descAreaInstance) {
                   root.descArea = null
                 }
               }
 
               function toggleExpand() {
                 root.savePendingNotes()
+                root.keyboardNavActive = false
                 root.cursorIndex = delegateRoot.index
                 root.focusSection = "tasks"
                 root.cursorActive = true
@@ -2411,6 +2806,9 @@ Item {
                 onPositionChanged: {
                   if (!root.mouseMovementDetected) {
                     root.mouseMovementDetected = true
+                  }
+                  if (root.keyboardNavActive) {
+                    root.keyboardNavActive = false
                   }
                 }
                 onClicked: {
@@ -2467,7 +2865,7 @@ Item {
                     readonly property real firstLineCenterY: titleLabel.y + firstLineHeight / 2
                     readonly property real firstLineCenterOffset: titleWraps ? (firstLineCenterY - height / 2) : 0
 
-                    implicitHeight: Math.max(Style.space(22), Math.max(checkBtn.implicitHeight, Math.max(titleLabel.implicitHeight, Math.max(titleEditor.implicitHeight, rowActions.implicitHeight))))
+                    implicitHeight: Math.max(Style.space(22), Math.max(checkBtn.implicitHeight, Math.max(titleLabel.implicitHeight, Math.max(titleEditorLoader.implicitHeight, rowActions.implicitHeight))))
                     height: implicitHeight
 
                     // Checkbox on the left
@@ -2479,10 +2877,12 @@ Item {
                       checked: itemRow.isDone
                       isOverdue: itemRow.isOverdueTask
                       isDueToday: itemRow.isDueTodayTask
+                      animateTransitions: !root._suppressRowTransitions
                       bar: root.bar
                       barForeground: root.barForeground
                       warningColor: root.warningColor
                       onClicked: {
+                        root.keyboardNavActive = false
                         root.cursorIndex = delegateRoot.index
                         root.focusSection = "tasks"
                         root.toggleTodo(itemRow.modelData.id)
@@ -2601,10 +3001,11 @@ Item {
                     }
 
                     // Title text (stretches cleanly between checkBtn and profInlineLabel/rowActions)
-                    // Collapsed: one line, elided, full text on hover. Expanded:
-                    // wraps across the full drawer width so the whole title is
+                    // Collapsed: one line, elided, full text via tooltip on mouse hover
+                    // and gentle left-panning marquee on sustained keyboard focus.
+                    // Expanded: wraps across the full drawer width so the whole title is
                     // readable instead of truncated.
-                    Text {
+                    Ui.MarqueeText {
                       id: titleLabel
                       visible: root.editingTaskId !== itemRow.modelData.id
                       anchors.left: checkBtn.right
@@ -2621,12 +3022,24 @@ Item {
                       font.bold: itemRow.isHeaderFocused
                       wrapMode: itemRow.isExpanded ? Text.Wrap : Text.NoWrap
                       elide: itemRow.isExpanded ? Text.ElideNone : Text.ElideRight
+                      marqueeActive: itemRow.isHeaderFocused
+                        && root.keyboardNavActive
+                        && !itemRow.isExpanded
+                        && !itemRow.isEditing
+                        && !root.activeFocusBlocked
+                        && !root.showTaskMenu
+                        && rowDeleteBtn.progress === 0
+                        && !(titleHover.hovered || titleClickArea.containsMouse)
+                      fadeColor: root.focusedRowColor
+                      suppressTransitions: root._suppressRowTransitions
 
                       Behavior on opacity {
+                        enabled: !root._suppressRowTransitions
                         NumberAnimation { duration: 180 }
                       }
 
                       Behavior on color {
+                        enabled: !root._suppressRowTransitions
                         ColorAnimation { duration: 180 }
                       }
 
@@ -2635,7 +3048,16 @@ Item {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.PointingHandCursor
+                        onPositionChanged: {
+                          if (!root.mouseMovementDetected) {
+                            root.mouseMovementDetected = true
+                          }
+                          if (root.keyboardNavActive) {
+                            root.keyboardNavActive = false
+                          }
+                        }
                         onDoubleClicked: {
+                          root.keyboardNavActive = false
                           root.cursorIndex = delegateRoot.index
                           root.focusSection = "tasks"
                           root.cursorActive = true
@@ -2657,46 +3079,52 @@ Item {
                       }
                     }
 
-                    // Inline Title Editor (shown when editingTaskId matches)
-                    TextField {
-                      id: titleEditor
-                      visible: root.editingTaskId === itemRow.modelData.id
+                    // Inline Title Editor (lazy-loaded only when editingTaskId matches)
+                    Loader {
+                      id: titleEditorLoader
+                      active: itemRow.isEditing
+                      visible: itemRow.isEditing
                       anchors.left: checkBtn.right
                       anchors.leftMargin: Style.space(8)
                       anchors.right: profInlineLabel.visible ? profInlineLabel.left : rowActions.left
                       anchors.rightMargin: Style.space(6)
                       anchors.verticalCenter: parent.verticalCenter
                       anchors.verticalCenterOffset: titleRowItem.firstLineCenterOffset
-                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
-                      font.pixelSize: Style.font.caption
-                      color: root.barForeground
-                      topPadding: Style.space(2)
-                      bottomPadding: Style.space(2)
-                      leftPadding: Style.space(6)
-                      rightPadding: Style.space(6)
-                      verticalAlignment: Text.AlignVCenter
-                      background: BorderSurface {
-                        color: Util.alpha(Color.accent, 0.08)
-                        borderSpec: Border.flat(Color.accent, 1.5)
-                        radius: Style.cornerRadius
-                      }
-                      onVisibleChanged: {
-                        if (visible) {
-                          text = itemRow.modelData.title || ""
-                          forceActiveFocus()
-                          selectAll()
-                        }
-                      }
-                      onAccepted: {
-                        root.commitEditingTask(itemRow.modelData.id, text)
-                      }
-                      Keys.onEscapePressed: function(event) {
-                        event.accepted = true
-                        root.cancelEditingTask()
-                      }
-                      onActiveFocusChanged: {
-                        if (!activeFocus && root.editingTaskId === itemRow.modelData.id) {
-                          root.commitEditingTask(itemRow.modelData.id, text)
+                      height: active ? implicitHeight : 0
+                      sourceComponent: Component {
+                        TextField {
+                          id: titleEditor
+                          width: parent ? parent.width : 0
+                          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                          font.pixelSize: Style.font.caption
+                          color: root.barForeground
+                          topPadding: Style.space(2)
+                          bottomPadding: Style.space(2)
+                          leftPadding: Style.space(6)
+                          rightPadding: Style.space(6)
+                          verticalAlignment: Text.AlignVCenter
+                          background: BorderSurface {
+                            color: Util.alpha(Color.accent, 0.08)
+                            borderSpec: Border.flat(Color.accent, 1.5)
+                            radius: Style.cornerRadius
+                          }
+                          Component.onCompleted: {
+                            text = itemRow.modelData.title || ""
+                            forceActiveFocus()
+                            selectAll()
+                          }
+                          onAccepted: {
+                            root.commitEditingTask(itemRow.modelData.id, text)
+                          }
+                          Keys.onEscapePressed: function(event) {
+                            event.accepted = true
+                            root.cancelEditingTask()
+                          }
+                          onActiveFocusChanged: {
+                            if (!activeFocus && root.editingTaskId === itemRow.modelData.id) {
+                              root.commitEditingTask(itemRow.modelData.id, text)
+                            }
+                          }
                         }
                       }
                     }
@@ -2718,9 +3146,11 @@ Item {
                       width: itemRow.isDone ? Math.min(titleLabel.contentWidth, titleLabel.width) : 0
 
                       Behavior on width {
+                        enabled: !root._suppressRowTransitions
                         NumberAnimation { duration: 260; easing.type: Easing.OutCubic }
                       }
                       Behavior on opacity {
+                        enabled: !root._suppressRowTransitions
                         NumberAnimation { duration: 160 }
                       }
                     }
@@ -2806,24 +3236,54 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: Style.space(4)
 
-                        // Reminder chip
+                        // Due date chip (deadline indicator - squircle ticket, primary weight)
                         Ui.Chip {
-                          id: remBadge
-                          visible: Boolean(itemRow.modelData.reminder)
+                          id: dueBadge
+                          visible: itemRow.dueDateState.valid && itemRow.formattedDueDate.length > 0
                           anchors.verticalCenter: parent.verticalCenter
                           variant: "time"
-                          text: TodoStore.formatReminder(itemRow.modelData.reminder)
-                          isOverdue: itemRow.isOverdueTask
-                          isDueToday: itemRow.isDueTodayTask
+                          iconText: itemRow.dueDateState.isOverdue ? "󱫌" : "󰃭"
+                          text: itemRow.formattedDueDate
+                          isOverdue: itemRow.dueDateState.isOverdue
+                          isDueToday: itemRow.dueDateState.isDueToday
                           isDone: itemRow.isDone
                           warningColor: root.warningColor
                           tooltipText: {
-                            if (!itemRow.modelData.reminder) return ""
-                            var d = new Date(itemRow.modelData.reminder)
-                            var prefix = itemRow.isOverdueTask ? "Overdue: " : (itemRow.isDueTodayTask ? "Due today: " : "Reminder: ")
-                            return prefix + (isNaN(d.getTime()) ? itemRow.modelData.reminder : d.toLocaleString()) + "\nClick to configure reminders"
+                            if (!itemRow.modelData.dueDate) return ""
+                            var d = new Date(itemRow.modelData.dueDate)
+                            var prefix = itemRow.dueDateState.isOverdue ? "Overdue deadline: " : (itemRow.dueDateState.isDueToday ? "Due today: " : "Deadline: ")
+                            return prefix + (isNaN(d.getTime()) ? itemRow.modelData.dueDate : d.toLocaleString()) + "\nClick to configure due date"
                           }
-                          maximumWidth: Style.space(110)
+                          maximumWidth: Style.space(185)
+                          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+                          onClicked: {
+                            root.savePendingNotes()
+                            root.cursorIndex = delegateRoot.index
+                            root.expandedTaskId = itemRow.modelData.id
+                            root.expandedViaKeyboard = true
+                            root.expandedSubSection = "dueDate"
+                            root.expandedDueDateIndex = 0
+                            root.ensureTaskVisible(delegateRoot.index, true)
+                          }
+                        }
+
+                        // Reminder chip (scheduled alerts indicator - softer pill, secondary weight)
+                        Ui.Chip {
+                          id: remBadge
+                          visible: itemRow.reminderState.hasReminders && itemRow.formattedReminderText.length > 0
+                          anchors.verticalCenter: parent.verticalCenter
+                          variant: "time"
+                          cornerRadius: implicitHeight / 2
+                          isSecondaryWeight: true
+                          iconText: itemRow.reminderState.isFired ? "󰂛" : "󰥔"
+                          text: itemRow.formattedReminderText
+                          isOverdue: itemRow.reminderState.isOverdue
+                          isDueToday: itemRow.reminderState.isDueToday
+                          isMuted: itemRow.reminderState.isFired
+                          isDone: itemRow.isDone
+                          warningColor: root.warningColor
+                          tooltipText: TodoStore.formatReminderTooltip(itemRow.modelData)
+                          maximumWidth: Style.space(185)
                           fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
                           onClicked: {
                             root.savePendingNotes()
@@ -2861,14 +3321,16 @@ Item {
                           }
                         }
 
-                        // Tag chips
+                        // Tag chips (pooled slots so tab switches update in-place without recreating delegates)
                         Repeater {
-                          model: itemRow.modelData.tags || []
+                          model: itemRow.tagSlotCount
 
                           Ui.Chip {
-                            required property string modelData
+                            required property int index
+                            readonly property string tagValue: (index >= 0 && index < itemRow.taskTags.length) ? String(itemRow.taskTags[index] || "") : ""
+                            visible: tagValue.length > 0
                             anchors.verticalCenter: parent.verticalCenter
-                            text: "#" + modelData
+                            text: tagValue.length > 0 ? ("#" + tagValue) : ""
                             chipColor: root.secondaryText
                             maximumWidth: Style.space(65)
                             fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
@@ -2879,23 +3341,50 @@ Item {
                   }
                 }
 
-                // Expanded Details Section
-                Column {
-                  id: expandedDetailsCol
-                  visible: itemRow.isExpanded
+                // Expanded Details Section (lazy-loaded only while expanded or fading out)
+                Loader {
+                  id: expandedDetailsLoader
+                  active: itemRow.isExpanded || opacity > 0.01
+                  visible: itemRow.isExpanded || opacity > 0.01
                   opacity: itemRow.isExpanded ? 1.0 : 0.0
                   width: parent.width
-                  height: visible ? implicitHeight : 0
-                  spacing: Style.space(6)
+                  height: itemRow.isExpanded ? implicitHeight : 0
 
                   Behavior on opacity {
+                    enabled: !root._suppressRowTransitions
                     NumberAnimation {
                       duration: 180
                       easing.type: Easing.OutCubic
                     }
                   }
 
-                  PanelSeparator { width: parent.width }
+                  sourceComponent: Component {
+                    Column {
+                      id: expandedDetailsCol
+                      width: parent ? parent.width : 0
+                      spacing: Style.space(6)
+                      readonly property alias descAreaInstance: descArea
+
+                      function ensureDueDateVisible(idx) {
+                        if (dueDatePillsFlickable) {
+                          dueDatePillsFlickable.ensureVisible(idx)
+                        }
+                      }
+
+                      function ensureReminderVisible(idx) {
+                        if (reminderPillsFlickable) {
+                          reminderPillsFlickable.ensureVisible(idx)
+                        }
+                      }
+
+                      function ensureReassignProfileVisible(idx) {
+                        if (profReassignFlickable) {
+                          if (idx < 0) profReassignFlickable.resetScroll()
+                          else profReassignFlickable.ensureVisible(idx)
+                        }
+                      }
+
+                      PanelSeparator { width: parent.width }
 
                 // Description / Notes input (reusable multi-line TaskNotesArea component)
                 TaskNotesArea {
@@ -2982,6 +3471,65 @@ Item {
                   }
                 }
 
+                // Due Date Presets Row (Compact single-line horizontal scrollable row with auto-scroll)
+                Item {
+                  id: dueDateContainer
+                  width: parent.width
+                  implicitHeight: Style.space(26)
+
+                  Row {
+                    id: dueDateLabelRow
+                    width: Style.space(66)
+                    anchors.left: parent.left
+                    anchors.top: parent.top
+                    anchors.topMargin: (Style.space(22) - implicitHeight) / 2
+                    spacing: Style.space(4)
+
+                    Text {
+                      anchors.verticalCenter: parent.verticalCenter
+                      text: "󰃭 Due:"
+                      color: (root.expandedSubSection === "dueDate") ? Color.accent : Color.muted
+                      font.family: root.bar ? root.bar.fontFamily : Style.font.family
+                      font.pixelSize: Style.space(9.5)
+                      font.bold: root.expandedSubSection === "dueDate"
+                    }
+                  }
+
+                  Ui.ReminderPills {
+                    id: dueDatePillsFlickable
+                    anchors.left: dueDateLabelRow.right
+                    anchors.leftMargin: Style.space(4)
+                    anchors.right: parent.right
+                    anchors.top: parent.top
+                    anchors.bottom: parent.bottom
+                    iconText: "󰃭"
+                    fadeColor: root.expandedCardColor
+                    presets: root.dueDatePresets
+                    formatSelected: TodoStore.formatDueDate
+                    selectedValue: itemRow.modelData.dueDate || ""
+                    hasReminder: Boolean(itemRow.modelData.dueDate)
+                    focusedIndex: root.expandedDueDateIndex
+                    isNavFocused: root.expandedSubSection === "dueDate"
+                    bar: root.bar
+                    barForeground: root.barForeground
+                    onReminderSelected: function(val, idx, pIdx) {
+                      root.expandedDueDateIndex = idx
+                      itemRow.ensureDueDateVisible(idx)
+                      root.updateTodo(itemRow.modelData.id, { dueDate: val })
+                    }
+                    onCustomSelected: function(idx) {
+                      root.expandedDueDateIndex = idx
+                      itemRow.ensureDueDateVisible(idx)
+                      root.openCustomDatePicker(itemRow.modelData)
+                    }
+                    onClearSelected: function(idx) {
+                      root.expandedDueDateIndex = idx
+                      itemRow.ensureDueDateVisible(idx)
+                      root.updateTodo(itemRow.modelData.id, { dueDate: null })
+                    }
+                  }
+                }
+
                 // Reminder Presets Row (Compact single-line horizontal scrollable row with auto-scroll)
                 Item {
                   id: reminderContainer
@@ -2990,6 +3538,7 @@ Item {
 
                   Row {
                     id: reminderLabelRow
+                    width: Style.space(66)
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.topMargin: (Style.space(22) - implicitHeight) / 2
@@ -2997,7 +3546,7 @@ Item {
 
                     Text {
                       anchors.verticalCenter: parent.verticalCenter
-                      text: "󰥔 Reminder:"
+                      text: (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 1) ? "󰥔 Reminders:" : "󰥔 Reminder:"
                       color: (root.expandedSubSection === "reminders") ? Color.accent : Color.muted
                       font.family: root.bar ? root.bar.fontFamily : Style.font.family
                       font.pixelSize: Style.space(9.5)
@@ -3012,10 +3561,14 @@ Item {
                     anchors.right: parent.right
                     anchors.top: parent.top
                     anchors.bottom: parent.bottom
+                    iconText: "󰥔"
                     fadeColor: root.expandedCardColor
                     presets: root.reminderPresets
+                    reminders: (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0)
+                      ? itemRow.modelData.reminders
+                      : (itemRow.modelData.reminder ? [{ id: "rem_" + itemRow.modelData.id + "_0", time: itemRow.modelData.reminder }] : [])
                     selectedValue: (itemRow.modelData.reminder && itemRow.modelData.reminder.preset) ? itemRow.modelData.reminder.preset : (itemRow.modelData.reminder || "")
-                    hasReminder: Boolean(itemRow.modelData.reminder)
+                    hasReminder: Boolean(itemRow.modelData.reminder || (itemRow.modelData.reminders && itemRow.modelData.reminders.length > 0))
                     focusedIndex: root.expandedReminderIndex
                     isNavFocused: root.expandedSubSection === "reminders"
                     bar: root.bar
@@ -3026,17 +3579,25 @@ Item {
                       var freshRem = (typeof TodoStore !== "undefined" && typeof TodoStore.computePresetReminder === "function" && typeof pIdx === "number")
                         ? TodoStore.computePresetReminder(pIdx)
                         : val
-                      root.updateTodo(itemRow.modelData.id, { reminder: freshRem })
+                      root.addReminder(itemRow.modelData.id, freshRem)
                     }
                     onCustomSelected: function(idx) {
                       root.expandedReminderIndex = idx
                       itemRow.ensureReminderVisible(idx)
-                      root.openCustomReminderPicker(itemRow.modelData)
+                      root.openCustomReminderPicker(itemRow.modelData, "")
                     }
-                    onClearSelected: function(idx) {
+                    onReminderClicked: function(item, idx) {
                       root.expandedReminderIndex = idx
                       itemRow.ensureReminderVisible(idx)
-                      root.updateTodo(itemRow.modelData.id, { reminder: null })
+                      root.openCustomReminderPicker(itemRow.modelData, (item && item.time) ? item.time : item)
+                    }
+                    onRemoveReminderRequested: function(remId, idx) {
+                      root.removeReminder(itemRow.modelData.id, remId)
+                    }
+                    onClearSelected: function(idx) {
+                      root.expandedReminderIndex = 0
+                      itemRow.ensureReminderVisible(0)
+                      root.clearReminders(itemRow.modelData.id)
                     }
                   }
                 }
@@ -3049,6 +3610,7 @@ Item {
 
                   Row {
                     id: profLabelRow
+                    width: Style.space(66)
                     anchors.left: parent.left
                     anchors.top: parent.top
                     anchors.topMargin: (Style.space(22) - implicitHeight) / 2
@@ -3139,7 +3701,7 @@ Item {
                     anchors.bottom: parent.bottom
                     fadeColor: root.expandedCardColor
                     store: root.store
-                    profiles: TodoStore.getSortedProfiles(root.store, false, "")
+                    profiles: root.allSortedProfiles
                     selectedProfile: itemRow.modelData.profile || ""
                     focusedIndex: root.expandedProfileIndex
                     isNavFocused: (root.expandedSubSection === "profiles") && (root.expandedProfileIndex >= 0)
@@ -3153,23 +3715,31 @@ Item {
                   }
                 }
 
-                // Autocomplete Search Box for Profiles
-                Ui.TagProfileSearchBox {
-                  id: profSearchBox
-                  visible: (root.activeSearchTaskId === itemRow.modelData.id) && (root.activeSearchMode === "profile")
+                // Autocomplete Search Box for Profiles (lazy-loaded only while active)
+                Loader {
+                  id: profSearchBoxLoader
+                  active: (root.activeSearchTaskId === itemRow.modelData.id) && (root.activeSearchMode === "profile")
+                  visible: active
                   width: parent.width
-                  mode: "profile"
-                  store: root.store
-                  bar: root.bar
-                  currentProfile: itemRow.modelData.profile || ""
-                  onProfileSelected: function(prof) {
-                    root.closeTaskSearch()
-                    root.updateTodo(itemRow.modelData.id, { profile: prof })
-                  }
-                  onClosed: {
-                    root.closeTaskSearch()
-                    if (root.expandedSubSection === "profiles") {
-                      root.expandedProfileIndex = -1
+                  height: active ? implicitHeight : 0
+                  sourceComponent: Component {
+                    Ui.TagProfileSearchBox {
+                      id: profSearchBox
+                      width: parent ? parent.width : 0
+                      mode: "profile"
+                      store: root.store
+                      bar: root.bar
+                      currentProfile: itemRow.modelData.profile || ""
+                      onProfileSelected: function(prof) {
+                        root.closeTaskSearch()
+                        root.updateTodo(itemRow.modelData.id, { profile: prof })
+                      }
+                      onClosed: {
+                        root.closeTaskSearch()
+                        if (root.expandedSubSection === "profiles") {
+                          root.expandedProfileIndex = -1
+                        }
+                      }
                     }
                   }
                 }
@@ -3362,28 +3932,38 @@ Item {
                   }
                 }
 
-                // Autocomplete Search Box for Tags
-                Ui.TagProfileSearchBox {
-                  id: tagSearchBox
-                  visible: (root.activeSearchTaskId === itemRow.modelData.id) && (root.activeSearchMode === "tag")
+                // Autocomplete Search Box for Tags (lazy-loaded only while active)
+                Loader {
+                  id: tagSearchBoxLoader
+                  active: (root.activeSearchTaskId === itemRow.modelData.id) && (root.activeSearchMode === "tag")
+                  visible: active
                   width: parent.width
-                  mode: "tag"
-                  store: root.store
-                  bar: root.bar
-                  currentTags: itemRow.modelData.tags || []
-                  onTagSelected: function(tag) {
-                    root.closeTaskSearch()
-                    root.addTagToTask(itemRow.modelData.id, tag)
-                  }
-                  onClosed: {
-                    root.closeTaskSearch()
-                    if (root.expandedSubSection === "tags") {
-                      root.expandedTagIndex = -1
+                  height: active ? implicitHeight : 0
+                  sourceComponent: Component {
+                    Ui.TagProfileSearchBox {
+                      id: tagSearchBox
+                      width: parent ? parent.width : 0
+                      mode: "tag"
+                      store: root.store
+                      bar: root.bar
+                      currentTags: itemRow.modelData.tags || []
+                      onTagSelected: function(tag) {
+                        root.closeTaskSearch()
+                        root.addTagToTask(itemRow.modelData.id, tag)
+                      }
+                      onClosed: {
+                        root.closeTaskSearch()
+                        if (root.expandedSubSection === "tags") {
+                          root.expandedTagIndex = -1
+                        }
+                      }
                     }
                   }
                 }
               }
             }
+          }
+          }
           }
 
             PanelSeparator {
@@ -3396,106 +3976,125 @@ Item {
               anchors.rightMargin: Style.space(10)
               strength: 0.08
               foreground: root.barForeground || Color.foreground
-              visible: !delegateRoot.isHiddenByFold &&
-                       !delegateRoot.isSlidingOut &&
-                       (delegateRoot.index < root.filteredTodos.length - 1) &&
-                       !(!delegateRoot.modelData.done &&
-                         root.filteredTodos[delegateRoot.index + 1] &&
-                         root.filteredTodos[delegateRoot.index + 1].done &&
-                         root.pendingCompletionIds.indexOf(root.filteredTodos[delegateRoot.index + 1].id) === -1)
+              visible: delegateRoot.showRowSep
             }
           }
         }
+      }
       }
     }
 
-    PanelSeparator { width: parent.width }
+    Column {
+      id: bottomSection
+      anchors.bottom: parent.bottom
+      anchors.left: parent.left
+      anchors.right: parent.right
+      spacing: Style.space(8)
 
-    // Footer quick actions
-    Item {
-      id: footerContainer
+      PanelSeparator { width: parent.width }
+
+      // Footer quick actions (consistent across all profile tabs)
+      Item {
+        id: footerContainer
       width: parent.width
-      implicitHeight: Math.max(footerLeft.implicitHeight, quickAddBtn.implicitHeight)
+      implicitHeight: Math.max(clearBtn.implicitHeight, quickAddBtn.implicitHeight)
 
-      readonly property bool wrapNeeded: {
-        var filterLabel = (root.currentFilter === "all") ? "Clear" : ("Clear #" + root.currentFilter)
-        var fullButtonsWidth = Style.space(288) + (filterLabel.length * Style.space(7.2))
-        return fullButtonsWidth > (parent.width - Style.space(12))
+      Ui.HoldActionButton {
+        id: clearBtn
+        anchors.left: parent.left
+        anchors.verticalCenter: parent.verticalCenter
+        iconText: "󰃢"
+        text: "Clear"
+        enabled: root.completedCount > 0
+        opacity: root.completedCount > 0 ? 1.0 : 0.45
+        fontSize: Style.font.caption
+        fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+        hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 0)
+        tooltipText: ""
+        holdDuration: root.holdDuration
+        chargeColor: Color.accent
+        onConfirmed: root.clearCompleted(root.currentFilter)
+
+        Behavior on opacity { NumberAnimation { duration: 120 } }
+
+        HoverHandler { id: clearBtnHover }
+        Ui.ShortcutToolTip {
+          visible: clearBtnHover.hovered
+          description: root.completedCount === 0
+            ? "No completed tasks to clear"
+            : (root.currentFilter === "all"
+                ? "Hold to archive and clear completed tasks"
+                : ("Hold to archive and clear completed tasks in #" + root.currentFilter))
+          shortcut: "Hold c"
+          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
+        }
       }
 
-      Row {
-        id: footerLeft
-        anchors.left: parent.left
+      // Middle slot: instant in-panel feedback pill (0ms) or subtle key hint
+      Item {
+        id: footerCenterSlot
+        anchors.left: clearBtn.right
         anchors.right: quickAddBtn.left
-        anchors.rightMargin: Style.space(6)
+        anchors.leftMargin: Style.space(8)
+        anchors.rightMargin: Style.space(8)
         anchors.verticalCenter: parent.verticalCenter
-        spacing: Style.space(4)
-        clip: true
+        implicitHeight: Math.max(footerFeedbackPill.implicitHeight, footerHintText.implicitHeight)
 
-        Ui.HoldActionButton {
-          id: clearBtn
-          iconText: "󰃢"
-          text: footerContainer.wrapNeeded ? "" : (root.currentFilter === "all" ? "Clear" : ("Clear #" + root.currentFilter))
-          fontSize: Style.font.caption
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 0)
-          tooltipText: ""
-          holdDuration: root.holdDuration
-          chargeColor: Color.accent
-          onConfirmed: root.clearCompleted(root.currentFilter)
+        Rectangle {
+          id: footerFeedbackPill
+          visible: root.feedbackMessage.length > 0
+          anchors.centerIn: parent
+          width: Math.min(parent.width, footerFeedbackContent.implicitWidth + Style.space(14))
+          implicitHeight: footerFeedbackContent.implicitHeight + Style.space(6)
+          radius: Style.cornerRadius * 0.4
+          color: Util.alpha(Color.accent, 0.16)
+          border.width: 1
+          border.color: Util.alpha(Color.accent, 0.45)
 
-          HoverHandler { id: clearBtnHover }
-          Ui.ShortcutToolTip {
-            visible: clearBtnHover.hovered
-            description: root.currentFilter === "all" ? "Hold to archive and clear completed tasks" : ("Hold to archive and clear completed tasks in #" + root.currentFilter)
-            shortcut: "Hold c"
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          }
-        }
+          Row {
+            id: footerFeedbackContent
+            anchors.centerIn: parent
+            spacing: Style.space(5)
 
-        Button {
-          id: archiveBtn
-          iconText: "󰋚"
-          text: footerContainer.wrapNeeded ? "" : "Archive"
-          fontSize: Style.font.caption
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 1)
-          tooltipText: ""
-          onClicked: root.openArchiveModal()
-
-          HoverHandler { id: archiveBtnHover }
-          Ui.ShortcutToolTip {
-            visible: archiveBtnHover.hovered
-            description: "Open Archive browser (restore completed tasks)"
-            shortcut: "d"
-            fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          }
-        }
-
-        Button {
-          id: editBtn
-          iconText: "󰏫"
-          text: footerContainer.wrapNeeded ? "" : "Edit"
-          fontSize: Style.font.caption
-          fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-          hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 2)
-          tooltipText: ""
-          onClicked: {
-            var curId = null
-            if (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0) {
-              var ct = root.filteredTodos[root.cursorIndex]
-              if (ct) curId = ct.id
+            Text {
+              id: footerFeedbackIcon
+              anchors.verticalCenter: parent.verticalCenter
+              text: root.feedbackIcon
+              color: Color.accent
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption * 0.95
             }
-            root.openEditor(curId)
-          }
 
-          HoverHandler { id: editBtnHover }
-          Ui.ShortcutToolTip {
-            visible: editBtnHover.hovered
-            description: (root.filteredTodos && root.filteredTodos.length > root.cursorIndex && root.cursorIndex >= 0)
-              ? "Edit selected task in modal (e)"
-              : "Open todos.json in editor (e)"
-            shortcut: "e"
+            Text {
+              id: footerFeedbackText
+              anchors.verticalCenter: parent.verticalCenter
+              width: Math.min(implicitWidth, Math.max(Style.space(20), footerCenterSlot.width - footerFeedbackIcon.implicitWidth - Style.space(22)))
+              text: root.feedbackMessage
+              color: Color.accent
+              font.family: root.bar ? root.bar.fontFamily : Style.font.family
+              font.pixelSize: Style.font.caption * 0.85
+              font.bold: true
+              elide: Text.ElideRight
+            }
+          }
+        }
+
+        Text {
+          id: footerHintText
+          visible: root.feedbackMessage.length === 0
+          anchors.verticalCenter: parent.verticalCenter
+          width: parent.width
+          horizontalAlignment: Text.AlignHCenter
+          text: "K options  •  y copy  •  ? help"
+          color: root.secondaryText
+          font.family: root.bar ? root.bar.fontFamily : Style.font.family
+          font.pixelSize: Style.font.caption * 0.85
+          elide: Text.ElideRight
+
+          HoverHandler { id: footerHintHover }
+          PanelToolTip {
+            visible: footerHintHover.hovered && footerHintText.truncated
+            text: footerHintText.text
             fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
           }
         }
@@ -3506,10 +4105,10 @@ Item {
         anchors.right: parent.right
         anchors.verticalCenter: parent.verticalCenter
         iconText: "󰐕"
-        text: footerContainer.wrapNeeded ? "" : "Quick Add"
+        text: "Quick Add"
         fontSize: Style.font.caption
         fontFamily: root.bar ? root.bar.fontFamily : Style.font.family
-        hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 3)
+        hasCursor: root.cursorActive && (root.focusSection === "footer") && (root.footerButtonIndex === 1)
         tooltipText: ""
         onClicked: root.openQuickAdd()
 
@@ -3522,12 +4121,14 @@ Item {
         }
       }
     }
+    }
   }
 
   // Keybindings & Vim motions search / cheat-sheet overlay
   Ui.HelpModal {
     id: helpModal
     isOpen: root.showKeyHelp
+    contentMargin: 0
     hasNewRelease: root.hasNewRelease
     bar: root.bar
     barForeground: root.barForeground
@@ -3545,6 +4146,7 @@ Item {
   Ui.GitModal {
     id: gitModal
     isOpen: root.showGitModal
+    contentMargin: 0
     bar: root.bar
     barWidget: root.barWidget
     barForeground: root.barForeground
@@ -3558,11 +4160,40 @@ Item {
   Ui.ArchiveModal {
     id: archiveModal
     isOpen: root.showArchiveModal
+    contentMargin: 0
     bar: root.bar
     barWidget: root.barWidget
     barForeground: root.barForeground
     onCloseRequested: {
       root.showArchiveModal = false
+      root.returnFocusRequested()
+    }
+  }
+
+  // Custom date picker overlay modal (due date)
+  Ui.DatePicker {
+    id: datePickerModal
+    isOpen: root.showDatePickerModal
+    bar: root.bar
+    accentColor: Color.accent
+    barForeground: root.barForeground
+    warningColor: root.warningColor
+    onDateConfirmed: function(iso) {
+      if (root.datePickerTask) {
+        root.updateTodo(root.datePickerTask.id, { dueDate: iso })
+      }
+      root.closeDatePickerModal()
+      root.returnFocusRequested()
+    }
+    onDateCleared: function() {
+      if (root.datePickerTask) {
+        root.updateTodo(root.datePickerTask.id, { dueDate: null })
+      }
+      root.closeDatePickerModal()
+      root.returnFocusRequested()
+    }
+    onCloseRequested: {
+      root.closeDatePickerModal()
       root.returnFocusRequested()
     }
   }
@@ -3577,14 +4208,14 @@ Item {
     warningColor: root.warningColor
     onReminderConfirmed: function(iso) {
       if (root.reminderPickerTask) {
-        root.updateTodo(root.reminderPickerTask.id, { reminder: iso })
+        root.addReminder(root.reminderPickerTask.id, iso)
       }
       root.closeReminderPickerModal()
       root.returnFocusRequested()
     }
     onReminderCleared: function() {
       if (root.reminderPickerTask) {
-        root.updateTodo(root.reminderPickerTask.id, { reminder: null })
+        root.clearReminders(root.reminderPickerTask.id)
       }
       root.closeReminderPickerModal()
       root.returnFocusRequested()
@@ -3606,6 +4237,7 @@ Item {
     title: root.taskMenuTitle
     meta: root.taskMenuMeta
     bar: root.bar
+    onSelectionRequested: function(idx) { root.taskMenuIndex = idx }
     onItemActivated: function(actionId) { root.activateTaskMenuItem(actionId) }
     onCloseRequested: root.closeTaskMenu()
   }
