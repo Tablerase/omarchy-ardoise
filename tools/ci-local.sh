@@ -22,13 +22,13 @@ exec docker run --rm \
   -w /work \
   -e CI=1 \
   -e "OMARCHY_REF=$OMARCHY_REF" \
-  archlinux:latest \
+  archlinux:base-20260927.0.600689 \
   bash -c '
     set -euo pipefail
     export PATH="/usr/lib/qt6/bin:$PATH"
 
-    echo "Server = https://archive.archlinux.org/repos/2026/09/25/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
-    pacman -Sy --noconfirm git quickshell qt6-declarative bun nodejs npm jq lua
+    echo "Server = https://archive.archlinux.org/repos/2026/09/27/\$repo/os/\$arch" > /etc/pacman.d/mirrorlist
+    pacman -Syu --noconfirm git quickshell qt6-declarative bun nodejs npm jq lua
 
     # Same sparse checkout CI performs, at the same pinned commit.
     git init -q /tmp/omarchy
