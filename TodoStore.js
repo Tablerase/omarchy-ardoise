@@ -162,27 +162,27 @@
 
 var CURRENT_SCHEMA_VERSION = 1
 var CURRENT_ARCHIVE_VERSION = 1
-var CURRENT_RELEASE_VERSION = "1.2.0"
+var CURRENT_RELEASE_VERSION = "1.3.0"
 
 var RELEASE_HIGHLIGHTS = {
   version: CURRENT_RELEASE_VERSION,
   title: "What's new in v" + CURRENT_RELEASE_VERSION,
-  summary: "Custom profile glyphs, QuickAdd task editing, smart MRU tag autocomplete, search chips, and snapshot diffs.",
+  summary: "Due dates & multi-reminders, lossless Trash recovery, smart workspace profile MRU, instant tab switching, and automatic QuickAdd snapshots.",
   items: [
-    { icon: "󰄞", title: "Custom Profile Glyphs", desc: "Choose distinct Nerd Font icons for each profile with an interactive keyboard-navigable icon picker." },
-    { icon: "󰆓", title: "Full Task Editing Modal", desc: "Press e on any task to edit title, profile, tags, description notes, and reminders in QuickAdd." },
-    { icon: "󰓹", title: "Smart MRU Tag Autocomplete", desc: "Contextual #tag suggestions harvested from active and archived tasks with O(1) index caching." },
-    { icon: "󰍉", title: "Profile & Tag Search Chips", desc: "Dedicated search chips (index -1) in drawer and QuickAdd for instantaneous tag/profile filtering." }
+    { icon: "󰃭", title: "Due Dates & Multiple Reminders", desc: "Track deadlines separately from multiple scheduled alerts per task with localized natural-language input and Vim calendar navigation." },
+    { icon: "󰆴", title: "Lossless Trash & Deleted Recovery", desc: "Deleted tasks land in a searchable Deleted tab (d) alongside Git history recovery, with automatic snapshots for QuickAdd and external edits." },
+    { icon: "󰉋", title: "Workspace Profile MRU & Instant Tabs", desc: "Remembers your preferred profile per repo or folder (including Herdr and Neovim) and switches panel tabs instantly via delegate pooling." },
+    { icon: "󰊢", title: "Uniform Modals & Empty-Tab Companion", desc: "Fixed 480x680 panel and modal sizing, dirty-tree sync protection, keyboard-focus title marquee, and a lightweight empty-tab buddy." }
   ],
   highlights: [
-    "Custom Profile Glyphs: Set custom Nerd Font icons per profile via interactive icon picker ('e' on profile)",
-    "QuickAdd Task Edit Mode: Full edit mode with profile selector, tag pills, multiline notes, and reminders",
-    "Smart Tag Autocompletion: Contextual hashtag autocompletion (leading profile vs embedded tag)",
-    "Historical Tag Preservation: Tags harvested from both active tasks and todos-archive.json with MRU ordering",
-    "Scalable O(1) Tag Indexing: Sub-millisecond keystroke searches over thousands of tasks with cached indexing",
-    "Profile & Tag Search Chips: Quick '/' search chips with live match counts in drawer and QuickAdd",
-    "Snapshot Diff Visualisation: Direct diff inspection in the UI for git history and undo checkpoints",
-    "Git Snapshot Failure Alerts: Non-blocking warning banner when automatic snapshots or signing fail"
+    "Due Dates & Multiple Reminders: Distinct dueDate deadlines and multi-alert reminders[] with DatePicker and localized ReminderPicker",
+    "Lossless Trash & Deleted Tab: Hold-delete preserves tasks in todos-archive.json (deleted[]) with cross-tab search and Git history fallback",
+    "External-Write Auto-Snapshots & Dirty-Tree Sync: QuickAdd, Service, and editor edits auto-snapshot cleanly; sync and rollback commit dirty state first",
+    "Context-Aware Profile MRU & Herdr Detection: Persists preferred profile per workspace and detects Herdr/Neovim sessions accurately",
+    "Instant Panel Tab Switching: Delegate pooling and lazy-loaded drawers eliminate lag when switching profile tabs",
+    "Uniform 480x680 Panel & Hardened Modals: Zero UI resize jumps across Git Snapshots, Archive & Trash, and Help modals",
+    "Keyboard-Focus Title Marquee & Empty-Tab Companion: Focus-scrolling cropped titles plus a pure-QtQuick Capsule Buddy on empty tabs",
+    "Unified Context Menus & Copy Feedback: Shared ContextActionMenu across all modals with instant 0ms in-panel feedback pills"
   ]
 }
 
@@ -431,7 +431,7 @@ function getIpcHelp() {
     "  get <id>                         Get single task JSON by ID (active, archived, or deleted)",
     "  count                            Return total pending task count string",
     "  add <title>                      Add new task (supports #profile and #tags)",
-    "  addDetailed <title> <notes> <r>  Add task with explicit notes and reminder (+1h, ISO)",
+    "  addDetailed <title> <n> <r> [d]  Add task with notes, reminder (+1h, ISO), and optional due date",
     "  setDueDate <id> <date>           Set task due date (preset: today, tomorrow, ISO)",
     "  clearDueDate <id>                Clear task due date",
     "  addReminder <id> <reminder>      Add a reminder (+1h, tomorrow 9am, ISO)",
@@ -468,6 +468,9 @@ function getIpcHelp() {
     "  gitSync                          Sync tasks with remote repository (3-way merge)",
     "  gitSetRemote <url>               Configure Git remote URL",
     "  gitGetRemote                     Get configured Git remote URL",
+    "  gitSnapshotWarning               Return current snapshot/signing warning string if any",
+    "  gitDisableSigning                Disable local commit.gpgsign in data repo and retry snapshot",
+    "  gitRefresh                       Refresh cached Git snapshot history from disk",
     "  autoSetupGitRemote [name]        Create private GitHub repository via gh CLI",
     "  gitAutoSetup [name]              Alias for autoSetupGitRemote",
     "",
@@ -4973,7 +4976,8 @@ function mergeStores(localRaw, remoteRaw, mergedArchiveRaw) {
   var mergedContextProfiles = normalizeContextProfiles(mergedCtxStage)
 
   var maxVersion = Math.max(local.version || 1, remote.version || 1, CURRENT_SCHEMA_VERSION)
-  return {
+  /** @type {TodoStoreData & Record<string, any>} */
+  var mergedStore = {
     version: maxVersion,
     activeProfile: activeProfile,
     profiles: mergedProfiles,
@@ -4982,6 +4986,39 @@ function mergeStores(localRaw, remoteRaw, mergedArchiveRaw) {
     recentIcons: mergedRecent,
     contextProfiles: mergedContextProfiles
   }
+  if (local.tutorialSeeded || remote.tutorialSeeded) {
+    mergedStore.tutorialSeeded = true
+  }
+  if (local.lastSeenVersion || remote.lastSeenVersion) {
+    if (local.lastSeenVersion && remote.lastSeenVersion) {
+      var pa = String(local.lastSeenVersion).replace(/^v/i, "").split(".")
+      var pb = String(remote.lastSeenVersion).replace(/^v/i, "").split(".")
+      var maxLen = Math.max(pa.length, pb.length)
+      var cmp = 0
+      for (var vi = 0; vi < maxLen; vi++) {
+        var na = parseInt(pa[vi] || "0", 10)
+        var nb = parseInt(pb[vi] || "0", 10)
+        if (isNaN(na)) na = 0
+        if (isNaN(nb)) nb = 0
+        if (na !== nb) { cmp = na - nb; break }
+      }
+      mergedStore.lastSeenVersion = cmp >= 0 ? local.lastSeenVersion : remote.lastSeenVersion
+    } else {
+      mergedStore.lastSeenVersion = local.lastSeenVersion || remote.lastSeenVersion
+    }
+  }
+  // Forward compatibility: preserve unknown root properties introduced by future schemas
+  for (var rk in remote) {
+    if (Object.prototype.hasOwnProperty.call(remote, rk) && !(rk in mergedStore)) {
+      mergedStore[rk] = remote[rk]
+    }
+  }
+  for (var lk in local) {
+    if (Object.prototype.hasOwnProperty.call(local, lk) && !(lk in mergedStore)) {
+      mergedStore[lk] = local[lk]
+    }
+  }
+  return mergedStore
 }
 
 /**

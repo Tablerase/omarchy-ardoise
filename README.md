@@ -21,7 +21,7 @@ lock-in, point any tool you like at the file and it reacts instantly.
 <!-- </div> -->
 
 > [!NOTE]
-> **Ardoise `v1.2.0`**: Fully functional, offline-first, and backed by a comprehensive test suite.
+> **Ardoise `v1.3.0`**: Fully functional, offline-first, and backed by a comprehensive test suite.
 > If you encounter edge cases or have workflow suggestions, please
 > [open an issue](https://github.com/Tablerase/omarchy-ardoise/issues)
 > or share your thoughts!
@@ -47,8 +47,8 @@ ignore until you want it.
   reserved for actual errors.
 - <img src="https://api.iconify.design/mdi:tooltip-text-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Badge + tooltip.** Pending count on the bar; hover for a per-profile
   breakdown, completion progress, and overdue / due-today detail.
-- <img src="https://api.iconify.design/mdi:card-text-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Flyout panel** with profile filters, an auto-hiding filter for empty
-  profiles, and expandable drawers (<kbd>Enter</kbd>) for notes, dynamic reminder presets, and profile reassignment.
+- <img src="https://api.iconify.design/mdi:card-text-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Flyout panel** with instant delegate-pooled profile filters, an auto-hiding filter for empty
+  profiles, expandable drawers (<kbd>Enter</kbd>) for notes, due dates, multiple reminder presets, and profile reassignment, keyboard-focus title marquee for cropped titles, and a lightweight empty-tab companion animation.
 
 <p align="center">
   <img src="./screenshots/panel.png" alt="Ardoise Panel with Expanded Task Drawer" width="440" />
@@ -62,7 +62,7 @@ ignore until you want it.
   <img src="./screenshots/hold-to-confirm.png" alt="Ardoise Hold-to-Confirm Progress Bar" width="440" />
 </p>
 
-- <img src="https://api.iconify.design/mdi:lightning-bolt-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Quick Add & task editor**: a fullscreen capture bar and task editor. Type, <kbd>Enter</kbd>, and you're done. Press <kbd>e</kbd> on any task in the panel to edit title, profile, tags, notes, and reminders in the Quick Add modal.
+- <img src="https://api.iconify.design/mdi:lightning-bolt-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Quick Add & task editor**: a fullscreen capture bar and task editor. Type, <kbd>Enter</kbd>, and you're done (press <kbd>Ctrl</kbd>+<kbd>Backspace</kbd> / <kbd>Ctrl</kbd>+<kbd>Delete</kbd> to clear a draft). Press <kbd>e</kbd> on any task in the panel to edit title, profile, tags, notes, due date, and reminders in the Quick Add modal.
 
 <p align="center">
   <img src="./screenshots/quick-add.png" alt="Ardoise Quick Add Capture Modal" width="440">
@@ -100,11 +100,11 @@ ignore until you want it.
   <img src="./screenshots/reminder-picker.png" alt="Ardoise Interactive Custom Reminder Picker" width="360">
 </p>
 
-- <img src="https://api.iconify.design/mdi:clock-fast.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Scheduled reminders** with quick presets (`+30m`, `+1h`, `Tomorrow 9am`,
+- <img src="https://api.iconify.design/mdi:clock-fast.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Due dates & multiple scheduled reminders** with separate deadline chips (`󰃭`) and per-task reminder lists (`󰥔`) supporting quick presets (`+30m`, `+1h`, `Tomorrow 9am`,
   `Tomorrow 6pm`), dynamically recomputed relative to current execution time.
-- <img src="https://api.iconify.design/mdi:calendar-clock.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Interactive Custom Reminder Picker.** Natural-language input
-  (`45m`, `2h`, `14:30`, `tomorrow 9am`, `Oct 15 10am`) with a live relative countdown preview badge,
-  quick step adjustments (`±15m`, `±1h`, `+1d`), hour/minute steppers, and an interactive mini-calendar month grid.
+- <img src="https://api.iconify.design/mdi:calendar-clock.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Interactive Date & Custom Reminder Pickers.** Localized natural-language input
+  (`45m`, `2h`, `14:30`, `tomorrow 9am`, `Oct 15 10am`, `DD/MM` or `MM/DD` by system locale) with a live relative countdown preview badge,
+  quick step adjustments (`±15m`, `±1h`, `+1d`), hour/minute steppers, and a Vim-navigable mini-calendar month grid.
   Draft-safe: pressing <kbd>Esc</kbd> never loses your text.
 - <img src="https://api.iconify.design/mdi:bell-ring-outline.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Desktop notifications**: a headless service watches your file and raises native desktop
   notifications; clicking one opens the panel.
@@ -124,10 +124,9 @@ Your data directory is a git repository, so every change is a snapshot.
 > [!NOTE]
 > **Offline-first & remote-agnostic**: GitHub (and git remotes in general) are strictly optional. Ardoise is 100% offline-first: local snapshots, task recovery, and point-in-time rollbacks work completely on your machine without an account or internet connection. If you wish to sync across machines, Ardoise works with any Git host (GitHub, GitLab, Codeberg, Forgejo, or a self-hosted SSH server). A 1-click private GitHub helper is provided in the UI as an optional convenience, not a requirement.
 
-- <img src="https://api.iconify.design/mdi:history.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Point-in-time rollback** of tasks and archives from a commit.
-- <img src="https://api.iconify.design/mdi:backup-restore.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Recover deleted tasks** from any snapshot.
-- <img src="https://api.iconify.design/mdi:sync.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Remote sync** with a conflict-free three-way merge, safe when two
-  machines edited the same list offline.
+- <img src="https://api.iconify.design/mdi:history.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Automatic snapshots & point-in-time rollback**: every panel edit, Quick Add capture, and external file update creates a privacy-safe local snapshot, and rollbacks snapshot dirty state first so nothing is overwritten.
+- <img src="https://api.iconify.design/mdi:backup-restore.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Recover deleted tasks** from any snapshot or directly from the Archive & Trash Deleted tab.
+- <img src="https://api.iconify.design/mdi:sync.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Remote sync** with automatic dirty-tree commit, silent hourly background sync, and a conflict-free three-way merge that respects deletion and archive timestamps across devices.
 - <img src="https://api.iconify.design/mdi:magnify.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Snapshot search & inspection**: search commits by message, device tag, or hash (<kbd>/</kbd> or <kbd>Ctrl</kbd>+<kbd>F</kbd> in Git modal, or <kbd>u</kbd>).
 
 </details>
@@ -135,9 +134,7 @@ Your data directory is a git repository, so every change is a snapshot.
 <details>
 <summary><img src="https://api.iconify.design/mdi:folder-open-outline.svg?color=%2358a6ff" width="14" height="14" alt="" /> <b>Context awareness</b></summary>
 
-- <img src="https://api.iconify.design/mdi:code-braces.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Hyprland workspace detection**: Quick Add reads the focused window and can prefill the repository and path
-  the command detected, so coding tasks are captured with their context
-  already attached.
+- <img src="https://api.iconify.design/mdi:code-braces.svg?color=%2358a6ff" width="13" height="13" alt="" /> **Hyprland workspace detection & profile MRU**: Quick Add reads the focused window (including Zed, VS Code, Neovim, terminals, Herdr, and Neovim-in-Herdr), attaches repository and path context, and automatically remembers your most recently used profile per workspace.
 
 </details>
 
@@ -201,6 +198,15 @@ omarchy plugin enable tablerase.ardoise right
 # 3. Reload the shell
 omarchy-restart-shell
 ```
+
+### Upgrading
+
+```bash
+omarchy plugin update tablerase.ardoise
+omarchy-restart-shell
+```
+
+Upgrades are automatic and zero-touch: `todos.json`, `todos-archive.json`, and `bindings.lua` remain schema-compatible (`version: 1`), new fields backfill on load, and any uncommitted local edits are snapshotted automatically on restart.
 
 ---
 

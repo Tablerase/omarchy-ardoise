@@ -20,6 +20,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.3.0] - 2026-12-28
+
+> **Workflow, Recovery & Polish Release: Due Dates & Multiple Reminders, Lossless Soft-Delete Trash, Workspace Profile MRU, Instant Tab Switching, External-Write Auto-Snapshots, Uniform Modals, and Empty-Tab Companion.**
+>
+> This release separates task deadlines (`dueDate`) from multiple scheduled alerts (`reminders[]`), protects deletions with a lossless Trash tab and Git-history recovery, adds context-aware workspace profile memory (including Herdr and Neovim), speeds up panel tab switching with delegate pooling, fixes QuickAdd/external-edit snapshot syncing, stabilizes modal dimensions, and adds subtle focus-scrolling titles plus an empty-tab companion animation.
+>
+> **Upgrade & Migration:** 100% automatic and zero-touch from `v1.2.0`. Schema `version` stays `1` for safe mixed-version multi-device sync and rollback. Existing `reminder` values backfill into `reminders[]`, `contextProfiles` seeds automatically from existing tasks, missing `deleted[]` in `todos-archive.json` defaults to `[]`, existing `~/.config/omarchy/tablerase.ardoise/bindings.lua` configs remain fully compatible, and any previously uncommitted QuickAdd tasks are automatically snapshotted on startup.
+
+### Added
+- **Due Dates & Multiple Reminders per Task**:
+  - Dedicated `dueDate` field alongside multi-alert `reminders[]` arrays across Panel drawers, Quick Add, IPC (`setDueDate`, `clearDueDate`, `addReminder`, `removeReminder`, `clearReminders`, optional `dueDate` on `addDetailed`), and Git snapshot diffs.
+  - Dedicated `DatePicker` modal and upgraded `ReminderPicker` with localized natural-language parsing (`DD/MM` vs `MM/DD` locale detection), direct keyboard input, relative countdown previews, and full Vim calendar navigation.
+  - Explicit aligned row labels (`Due:` and `Reminders:`) and visually distinct chips (`󰃭` due vs `󰥔` reminder) with per-reminder status tooltips (`Scheduled`, `Fired`, `Past`).
+- **Lossless Soft-Delete Trash & Two-Tab Archive Browser**:
+  - Deleting a task (`hold x` or IPC `remove`) now moves a lossless copy (notes, tags, location, due date, reminders, subtasks) into `todos-archive.json` (`deleted[]`) using crash-safe write ordering before removing it from `todos.json`.
+  - Upgraded `ArchiveModal` (`d`) into a virtualized two-tab **Archive & Trash** browser (**Completed `1`** and **Deleted `2`**) with cross-tab `/` search, automatic tab-switch on Enter when matches exist in the other tab, and seamless deduplicated pre-trash Git-history deletion recovery (`gitDeletedTasks`).
+  - Added IPC commands `deleted`, `deletedCount`, `searchDeleted`, `restoreDeleted`, and `purgeDeleted`, plus multi-device tombstone guards in `mergeStores` so deleted or archived tasks are not resurrected during sync.
+- **Context-Aware Workspace Profile MRU & Herdr Detection**:
+  - Persists your most recently used profile per repo/folder (`contextProfiles`, capped to 64 entries) and pre-selects it automatically in Quick Add without overriding explicit `#profile` hashtags or manual chip picks.
+  - Added accurate workspace detection inside **Herdr** and **Neovim-in-Herdr** terminal sessions in `tools/detect-context.sh`, while maintaining strict sensitive-directory exclusions.
+- **Keyboard-Focus Title Marquee (`ui/MarqueeText.qml`)**:
+  - Cropped task titles, archive rows, and snapshot messages smoothly scroll horizontally when highlighted via keyboard navigation, pausing automatically on hover or when modals/editors are open, and honoring `Style.reduceMotion`.
+- **Capsule Buddy Empty-Tab Companion (`ui/EmptyStateBuddy.qml`)**:
+  - Lightweight pure-QtQuick companion perched on the empty-tab message ledge, alternating thinking dots with a Nerd Font lightbulb (`󰛨`) and lively typing animation, reacting live as you type in the inline input, honoring `Style.reduceMotion` (`󰌶`), and unloading via lazy `Loader` whenever tasks exist, a modal opens, or the panel closes.
+- **Instant In-Panel Feedback & Unified Contextual Menus**:
+  - Shared `ui/ContextActionMenu.qml` across Panel tasks, Archive/Trash rows, and Git snapshots with identical Vim/Tab navigation, hover-safe bindings, and Enter activation.
+  - Instant 0ms in-panel feedback pills (`feedbackPill`) and brief row highlight flashes for copy, restore, rollback, and sync actions without desktop notification latency.
+
+### Changed
+- **Uniform Panel & Modal Dimensions**: Panel and overlay modals (`GitModal`, `ArchiveModal`, `HelpModal`) share a fixed generous footprint (`480x680px`, screen-clamped) with zero double-padding so opening modals or switching between empty and populated tabs never triggers UI size jumps.
+- **Recommended Global Shortcut Order**: Swapped default shortcut snippets in onboarding hints and docs to `SUPER + ALT + T` for Quick Add and `SUPER + SHIFT + ALT + T` for Panel Toggle (existing user Hyprland configs remain unaffected).
+- **Quick Add Draft Reset & Error Focus**: `Ctrl+Backspace` and `Ctrl+Delete` reliably reset the Quick Add draft from title, notes, or normal mode (preserving Edit Mode and open sub-modals); errored title inputs now maintain clear 4-state focus/hover visual distinction.
+- **Silent Background Git Sync**: Hourly and IPC `gitSync` runs silently without interrupting work with desktop notifications, while interactive actions inside `GitModal` display in-panel feedback pills.
+
+### Performance
+- **Instant Panel Tab Switching**: Pooled task delegates and lazy-loaded task drawers, editors, and tooltips eliminate UI stutter when switching between `All` and profile tabs.
+- **Parallelized & Isolated Test Suite**: Parallelized QML core and Git integration tests with event-driven harnesses and isolated desktop environments.
+
+### Fixed
+- **QuickAdd & External-Write Auto-Snapshots + Dirty-Tree Sync Safety**:
+  - External writes to `todos.json` (from Quick Add, `Service.qml`, or external editor) now trigger privacy-safe semantic auto-snapshots via `GitSync.describeStoreChange` on the primary widget (preventing multi-monitor `.git/index.lock` races).
+  - Startup load (`maybeFlushStartupSnapshot`), opening `GitModal` (`flushPendingCommit`), remote sync (`syncProcess`), and rollback (`rollbackProc`) now flush/commit uncommitted `todos.json`/`todos-archive.json` changes first so QuickAdd tasks are never skipped by Sync Now or overwritten on rollback.
+- **Multi-Device Merge Metadata Preservation**: `TodoStore.mergeStores` now preserves higher `lastSeenVersion`, `tutorialSeeded`, and unknown forward-compatible root keys across 3-way merges.
+- **Git Modal Hardening**: Fixed uppercase `K` context menu opening, direct `y` hash/title copy, parent-aware deleted task recovery (excluding archived completed items), race-free rapid snapshot inspection, and Process-backed rollback handling legacy commits without `todos-archive.json`.
+- **Calendar & Reminder Reliability**: Fixed calendar grid weekday column alignment, unambiguous month headers, relative diff anchoring, `QVariantList` reminder badge detection in Qt6 QV4, and midnight-boundary test stability.
+
+---
+
 ## [1.2.0] - 2026-10-19
 
 > **Feature & Ergonomics Release: Custom Profile Glyphs, Task Editing Modal, MRU Tag Autocompletion, Search Chips, and Snapshot Diff Previews.**

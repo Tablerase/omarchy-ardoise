@@ -335,7 +335,7 @@ test("formatReminder: formats relative time descriptions", () => {
   assert.equal(formatReminder("invalid-date"), "");
 
   const now = new Date();
-  const todayLater = new Date(now.getTime() + 7200000).toISOString(); // +2h
+  const todayLater = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 0, 0).toISOString();
   const formattedToday = formatReminder(todayLater);
   assert.match(formattedToday, /^\d{2}:\d{2}$/);
 
@@ -3074,8 +3074,73 @@ test("getIpcHelp: outputs comprehensive CLI reference", () => {
   assert.ok(helpText.includes("Ardoise IPC Commands Reference"));
   assert.ok(helpText.includes("toggle"));
   assert.ok(helpText.includes("addDetailed"));
+  assert.ok(helpText.includes("gitSnapshotWarning"));
+  assert.ok(helpText.includes("gitDisableSigning"));
+  assert.ok(helpText.includes("gitRefresh"));
   assert.ok(helpText.includes("seedTutorial"));
   assert.ok(helpText.includes("resetReleaseHighlights"));
+});
+
+test("v1.2.0 to v1.3.0 zero-touch migration: legacy stores normalize cleanly and mergeStores preserves release/forward-compat metadata", () => {
+  // 1. Exact v1.2.0 todos.json shape (no dueDate, no reminders[], no contextProfiles)
+  const v120StoreJson = JSON.stringify({
+    version: 1,
+    activeProfile: "work",
+    profiles: ["personal", "work", "ardoise"],
+    profileIcons: { ardoise: "󰅩" },
+    lastSeenVersion: "1.2.0",
+    tutorialSeeded: true,
+    todos: [
+      {
+        id: 1790000000001,
+        title: "Ship migration cleanly",
+        description: "Existing task from 1.2.0",
+        profile: "ardoise",
+        repo: "Tablerase/omarchy-ardoise",
+        tags: ["release"],
+        location: { repo: "Tablerase/omarchy-ardoise", localPath: "~/Work/ardoise" },
+        done: false,
+        createdAt: 1790000000001,
+        updatedAt: 1790000005000,
+        reminder: "2026-12-30T09:00:00.000Z",
+        notified: false
+      }
+    ]
+  });
+
+  const migrated = normalize(v120StoreJson);
+  assert.equal(migrated.version, 1, "Schema version stays 1 for safe mixed-version sync and downgrade");
+  assert.equal(migrated.todos.length, 1);
+  assert.equal(migrated.todos[0].dueDate, null);
+  assert.equal(migrated.todos[0].reminders.length, 1, "Legacy single reminder must backfill reminders[]");
+  assert.equal(migrated.todos[0].reminders[0].time, "2026-12-30T09:00:00.000Z");
+  assert.equal(migrated.contextProfiles["repo:tablerase/omarchy-ardoise"]?.profile, "ardoise", "contextProfiles must auto-seed from legacy todos");
+  assert.equal(hasNewRelease(migrated), true, "Upgrading from 1.2.0 must surface v1.3.0 release highlights");
+
+  // 2. Exact v1.2.0 todos-archive.json shape (no deleted[] array)
+  const v120ArchiveJson = JSON.stringify({
+    version: 1,
+    archived: [
+      { id: 901, title: "Old completed item", profile: "work", createdAt: 1000, completedAt: 2000 }
+    ]
+  });
+  const migratedArchive = normalizeArchive(v120ArchiveJson);
+  assert.equal(migratedArchive.version, 1);
+  assert.equal(migratedArchive.archived.length, 1);
+  assert.deepEqual(migratedArchive.deleted, [], "Missing deleted[] in v1.2.0 archive must default to []");
+
+  // 3. Mixed-version 3-way merge preserves higher lastSeenVersion, tutorialSeeded, and unknown future fields
+  const local130 = markReleaseSeen(migrated);
+  (local130 as any).futureLocalKey = "keep-local";
+  const remote120 = JSON.parse(v120StoreJson);
+  remote120.futureRemoteKey = "keep-remote";
+
+  const merged = mergeStores(local130, remote120, migratedArchive);
+  assert.equal(merged.lastSeenVersion, CURRENT_RELEASE_VERSION, "Higher lastSeenVersion must survive merge with older 1.2.0 device");
+  assert.equal(hasNewRelease(merged), false, "Dismissed release banner must not reappear after multi-device merge");
+  assert.equal(merged.tutorialSeeded, true, "tutorialSeeded must survive mergeStores");
+  assert.equal((merged as any).futureLocalKey, "keep-local", "Unknown local root properties must be preserved");
+  assert.equal((merged as any).futureRemoteKey, "keep-remote", "Unknown remote root properties must be preserved");
 });
 
 test("WCAG Color Utilities: parseColorComponents, getRelativeLuminance, and getContrastRatio", () => {
