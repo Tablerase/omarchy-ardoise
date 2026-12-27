@@ -1001,7 +1001,7 @@ test("describeStoreChange: infers privacy-safe semantic action names for externa
     activeProfile: "personal",
     profiles: ["personal", "work", "ardoise"],
     profileIcons: {},
-    lastSeenRelease: "1.2.0",
+    lastSeenVersion: "1.2.0",
     todos: [
       {
         id: 1,
@@ -1094,7 +1094,7 @@ test("describeStoreChange: infers privacy-safe semantic action names for externa
   assert.equal(describeStoreChange(base, switched), "Switch profile: ardoise");
 
   const seenRel = JSON.parse(JSON.stringify(base));
-  seenRel.lastSeenRelease = "1.3.0";
+  seenRel.lastSeenVersion = "1.3.0";
   assert.equal(describeStoreChange(base, seenRel), "Acknowledge release highlights");
 });
 

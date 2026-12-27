@@ -952,8 +952,8 @@ function describeStoreChange(prevStore, nextStore) {
   }
 
   // Release highlights acknowledgment
-  var prevRel = prevStore && prevStore.lastSeenRelease ? String(prevStore.lastSeenRelease) : ""
-  var nextRel = nextStore && nextStore.lastSeenRelease ? String(nextStore.lastSeenRelease) : ""
+  var prevRel = prevStore && prevStore.lastSeenVersion ? String(prevStore.lastSeenVersion) : ""
+  var nextRel = nextStore && nextStore.lastSeenVersion ? String(nextStore.lastSeenVersion) : ""
   if (prevRel !== nextRel) {
     return "Acknowledge release highlights"
   }
