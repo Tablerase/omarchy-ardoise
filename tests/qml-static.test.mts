@@ -2943,6 +2943,46 @@ test("External-Write Auto-Snapshots & Dirty-Tree Sync/Rollback Contract", () => 
   );
 });
 
+test("CI Container & Mirror Parity Contract: pinned Arch image matches archive mirror date with full -Syu sync", () => {
+  const ciYml = fs.readFileSync(path.join(repoDir, ".github", "workflows", "ci.yml"), "utf8");
+  const ciLocal = fs.readFileSync(path.join(repoDir, "tools", "ci-local.sh"), "utf8");
+  const omarchyRef = fs.readFileSync(path.join(repoDir, "tools", "omarchy-ref"), "utf8").trim();
+
+  assert.match(omarchyRef, /^[0-9a-f]{40}$/, "tools/omarchy-ref must contain a 40-char commit SHA");
+  assert.ok(
+    ciYml.includes("tools/omarchy-ref") && ciLocal.includes("tools/omarchy-ref"),
+    "Both .github/workflows/ci.yml and tools/ci-local.sh must load the shared Omarchy pin from tools/omarchy-ref"
+  );
+
+  // Never mix an unpinned archlinux:latest base image with an Arch Archive snapshot or partial pacman -Sy upgrades
+  assert.ok(!/archlinux:latest\b/.test(ciYml), ".github/workflows/ci.yml must pin an immutable archlinux:base-YYYYMMDD.* tag instead of :latest");
+  assert.ok(!/archlinux:latest\b/.test(ciLocal), "tools/ci-local.sh must pin an immutable archlinux:base-YYYYMMDD.* tag instead of :latest");
+  assert.ok(!/\bpacman\s+-Sy\s/.test(ciYml), ".github/workflows/ci.yml must use pacman -Syu (not partial-upgrade pacman -Sy)");
+  assert.ok(!/\bpacman\s+-Sy\s/.test(ciLocal), "tools/ci-local.sh must use pacman -Syu (not partial-upgrade pacman -Sy)");
+  assert.ok(/\bpacman\s+-Syu\b/.test(ciYml) && /\bpacman\s+-Syu\b/.test(ciLocal), "Both CI and ci-local.sh must run pacman -Syu");
+
+  const imgRe = /archlinux:base-(\d{8})\.\d+\.\d+/;
+  const ciImg = ciYml.match(imgRe);
+  const localImg = ciLocal.match(imgRe);
+  assert.ok(ciImg, ".github/workflows/ci.yml must specify an immutable archlinux:base-YYYYMMDD.* container image");
+  assert.ok(localImg, "tools/ci-local.sh must specify an immutable archlinux:base-YYYYMMDD.* container image");
+  assert.equal(ciImg[0], localImg[0], "CI and tools/ci-local.sh must pin the exact same Arch container image tag");
+
+  const mirrorRe = /archive\.archlinux\.org\/repos\/(\d{4})\/(\d{2})\/(\d{2})\//;
+  const ciMirror = ciYml.match(mirrorRe);
+  const localMirror = ciLocal.match(mirrorRe);
+  assert.ok(ciMirror, ".github/workflows/ci.yml must pin a matching archive.archlinux.org snapshot date");
+  assert.ok(localMirror, "tools/ci-local.sh must pin a matching archive.archlinux.org snapshot date");
+  const ciMirrorDate = `${ciMirror[1]}${ciMirror[2]}${ciMirror[3]}`;
+  const localMirrorDate = `${localMirror[1]}${localMirror[2]}${localMirror[3]}`;
+  assert.equal(ciMirrorDate, localMirrorDate, "CI and tools/ci-local.sh must pin the exact same Arch Archive mirror date");
+  assert.equal(
+    ciImg[1],
+    ciMirrorDate,
+    `Pinned Arch container image date (${ciImg[1]}) must match pinned Arch Archive mirror date (${ciMirrorDate}) to prevent shared-library ABI drift`
+  );
+});
+
 
 
 
